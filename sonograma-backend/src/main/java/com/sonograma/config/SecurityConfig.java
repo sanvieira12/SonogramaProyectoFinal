@@ -3,6 +3,7 @@ package com.sonograma.config;
 import com.sonograma.security.GoogleOAuthFailureHandler;
 import com.sonograma.security.GoogleOAuthSuccessHandler;
 import com.sonograma.security.JwtAuthenticationFilter;
+import com.sonograma.security.EcommerceApiKeyFilter;
 import com.sonograma.security.JwtTokenProvider;
 import com.sonograma.security.UserDetailsServiceImpl;
 import jakarta.servlet.DispatcherType;
@@ -10,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -41,6 +43,7 @@ public class SecurityConfig {
     private final ObjectProvider<ClientRegistrationRepository> clientRegistrations;
     private final GoogleOAuthSuccessHandler googleOAuthSuccessHandler;
     private final GoogleOAuthFailureHandler googleOAuthFailureHandler;
+    private final EcommerceApiKeyFilter ecommerceApiKeyFilter;
 
     @Bean
     JwtAuthenticationFilter jwtAuthenticationFilter() {
@@ -73,11 +76,13 @@ public class SecurityConfig {
                     "/importar/vinylfuture/media/**",
                     "/importaciones/vinylfuture/media/**",
                     "/importaciones/discogs/covers/**",
+                    "/ecommerce/**",
                     "/error"
                 ).permitAll()
                 .anyRequest().authenticated()
             )
             .authenticationProvider(authenticationProvider())
+            .addFilterBefore(ecommerceApiKeyFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(jwtAuthenticationFilter(), UsernamePasswordAuthenticationFilter.class);
 
         ClientRegistrationRepository googleRegistration = clientRegistrations.getIfAvailable();
@@ -89,6 +94,15 @@ public class SecurityConfig {
         }
 
         return http.build();
+    }
+
+    /** The API-key filter belongs to Spring Security and must not run a second time as a servlet filter. */
+    @Bean
+    FilterRegistrationBean<EcommerceApiKeyFilter> ecommerceApiKeyFilterRegistration() {
+        FilterRegistrationBean<EcommerceApiKeyFilter> registration =
+                new FilterRegistrationBean<>(ecommerceApiKeyFilter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     @Bean

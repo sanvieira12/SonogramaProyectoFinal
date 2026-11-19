@@ -13,8 +13,54 @@ import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Page;
 
 public interface DiscoRepository extends JpaRepository<Disco, Long> {
+
+    String ECOMMERCE_FILTERS = """
+        WHERE d.catalogDeletedAt IS NULL
+          AND (:condicion IS NULL OR d.condicion = :condicion)
+          AND EXISTS (
+              SELECT c.id
+              FROM DiscoQrCopy c
+              WHERE c.idDisco = d.idDisco
+                AND c.estado = com.sonograma.enums.EstadoCopiaDisco.DISPONIBLE
+          )
+          AND (
+              :query = ''
+              OR LOWER(COALESCE(d.artista, '')) LIKE :contains
+              OR LOWER(COALESCE(d.album, '')) LIKE :contains
+              OR LOWER(COALESCE(d.genero, '')) LIKE :contains
+              OR LOWER(COALESCE(d.estilo, '')) LIKE :contains
+              OR LOWER(COALESCE(d.selloDiscografico, '')) LIKE :contains
+              OR LOWER(COALESCE(d.codigoInterno, '')) LIKE :contains
+          )
+          AND (:genero = '' OR LOCATE(CONCAT(',', :genero, ','),
+              CONCAT(',', REPLACE(LOWER(COALESCE(d.genero, '')), ', ', ','), ',')) > 0)
+          AND (:estilo = '' OR LOCATE(CONCAT(',', :estilo, ','),
+              CONCAT(',', REPLACE(LOWER(COALESCE(d.estilo, '')), ', ', ','), ',')) > 0)
+          AND (:anio IS NULL OR d.anio = :anio)
+          AND (:sello = '' OR LOWER(COALESCE(d.selloDiscografico, '')) = :sello)
+          AND (:artista = '' OR LOWER(COALESCE(d.artista, '')) = :artista)
+          AND (:pais = '' OR LOWER(COALESCE(d.pais, '')) = :pais)
+          AND (:tipo IS NULL OR d.tipoDisco = :tipo)
+        """;
+
+    @Query(value = "SELECT d FROM Disco d " + ECOMMERCE_FILTERS
+        + " ORDER BY d.fechaIngreso DESC, d.idDisco DESC",
+        countQuery = "SELECT COUNT(d) FROM Disco d " + ECOMMERCE_FILTERS)
+    Page<Disco> findEcommerceCatalog(
+            @Param("query") String query,
+            @Param("contains") String contains,
+            @Param("genero") String genero,
+            @Param("tipo") com.sonograma.enums.TipoDisco tipo,
+            @Param("anio") Integer anio,
+            @Param("sello") String sello,
+            @Param("artista") String artista,
+            @Param("pais") String pais,
+            @Param("estilo") String estilo,
+            @Param("condicion") CondicionDisco condicion,
+            Pageable pageable);
 
     @Override
     @Query("SELECT d FROM Disco d WHERE d.catalogDeletedAt IS NULL")

@@ -98,6 +98,13 @@ public class GlobalExceptionHandler {
                 .body(new ErrorResponse(LocalDateTime.now(), 400, mensaje, request.getRequestURI()));
     }
 
+    @ExceptionHandler(SolicitudInvalidaException.class)
+    public ResponseEntity<ErrorResponse> handleSolicitudInvalida(
+            SolicitudInvalidaException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(new ErrorResponse(LocalDateTime.now(), 400, ex.getMessage(), request.getRequestURI()));
+    }
+
     @ExceptionHandler(AsyncRequestTimeoutException.class)
     public ResponseEntity<ErrorResponse> handleAsyncTimeout(
             AsyncRequestTimeoutException ex, HttpServletRequest request) {
