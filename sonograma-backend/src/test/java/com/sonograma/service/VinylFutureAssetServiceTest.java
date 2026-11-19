@@ -171,6 +171,45 @@ class VinylFutureAssetServiceTest {
         }
     }
 
+    @Test
+    void browserFallbackIsRestrictedToSupplierMedia() {
+        VinylFutureAssetService service = new VinylFutureAssetService(tempDir.toString());
+        assertThat(service.isSupplierMedia("https://www.deejay.de/streamit/1/2/12a.mp3")).isTrue();
+        assertThat(service.isSupplierMedia("https://www.vinylfuture.com/images/xl/1/2/12.jpg")).isTrue();
+        for (String url : List.of("http://www.deejay.de/streamit/12a.mp3",
+                "https://www.deejay.de.evil.test/images/x.jpg",
+                "https://user@www.deejay.de/images/x.jpg",
+                "https://www.deejay.de:8443/images/x.jpg",
+                "https://www.deejay.de/admin", "https://localhost/images/x.jpg")) {
+            assertThat(service.isSupplierMedia(url)).as(url).isFalse();
+        }
+    }
+
+    @Test
+    void forbiddenNonSupplierAssetFailsWithoutRepeatingTheSameRequest() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/cover.jpg", exchange -> {
+            attempts.incrementAndGet();
+            exchange.sendResponseHeaders(403, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://localhost:" + server.getAddress().getPort();
+            var service = new VinylFutureAssetService(tempDir.toString());
+            var item = new InvoiceItem("CAT-403", "Artist", "Album", "12", BigDecimal.ONE, 1, BigDecimal.ONE);
+            var page = new VinylPageData(base, "Artist", "Album", "CAT-403", null, null,
+                null, null, null, null, null, null, base + "/cover.jpg", null, List.of());
+            var result = service.storeAssetsWithResult(item, page);
+            assertThat(attempts.get()).isEqualTo(1);
+            assertThat(result.failedMediaDownloads()).isEqualTo(1);
+            assertThat(result.page().frontImageUrl()).isNull();
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private byte[] jpegBytes() throws Exception {
         BufferedImage image = new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
         Graphics2D graphics = image.createGraphics();

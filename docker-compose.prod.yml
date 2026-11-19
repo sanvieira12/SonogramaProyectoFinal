@@ -57,10 +57,6 @@ services:
       VINYLFUTURE_ARCHIVE_INDEX_URL: ${VINYLFUTURE_ARCHIVE_INDEX_URL:-https://monthlyvinyl.net/r/}
       VINYLFUTURE_READER_URL_PREFIX: ${VINYLFUTURE_READER_URL_PREFIX:-https://r.jina.ai/https://}
       VINYLFUTURE_PREFER_ARCHIVED_ASSETS: ${VINYLFUTURE_PREFER_ARCHIVED_ASSETS:-true}
-    extra_hosts:
-      # The public supplier hostname is protected by an interactive Cloudflare challenge.
-      # Keep the origin configurable so imports remain server-to-server and operationally replaceable.
-      - "www.deejay.de:${DEEJAY_ORIGIN_IP:-91.24.162.9}"
     volumes:
       - logs_data:/opt/sonograma/logs
       - discogs_covers_data:/opt/sonograma/data/discogs-covers

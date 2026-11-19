@@ -81,7 +81,11 @@ public class VinylFutureSearchService {
         );
         LinkedHashSet<String> candidates = new LinkedHashSet<>();
         for (String query : queries) {
-            candidates.addAll(searchByQuery(query));
+            candidates.addAll(searchByQuery(baseUrl, query));
+            if (bestCandidate(item, candidates).isEmpty()
+                    && !baseUrl.contains("vinylfuture.com")) {
+                candidates.addAll(searchByQuery("https://www.vinylfuture.com/", query));
+            }
             Optional<String> confident = bestCandidate(item, candidates);
             if (confident.isPresent()) {
                 log.debug("VinylFuture match query='{}' url='{}'", query, confident.get());
@@ -100,10 +104,10 @@ public class VinylFutureSearchService {
         return Optional.empty();
     }
 
-    private List<String> searchByQuery(String query) {
+    private List<String> searchByQuery(String supplierBaseUrl, String query) {
         if (query == null || query.isBlank()) return List.of();
         throttle();
-        String searchUrl = trailingSlash(baseUrl) + encodePathSegment(query);
+        String searchUrl = trailingSlash(supplierBaseUrl) + encodePathSegment(query);
         List<String> readerLinks = searchViaReader(searchUrl);
         if (!readerLinks.isEmpty()) return readerLinks;
         try {

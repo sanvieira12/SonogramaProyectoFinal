@@ -9,7 +9,10 @@ RUN mvn clean package -DskipTests -B
 # Stage 2: runtime con JRE liviano
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl python3 py3-pip \
+    && python3 -m venv /opt/media-client \
+    && /opt/media-client/bin/pip install --no-cache-dir --only-binary=:all: curl_cffi==0.13.0
+ENV PATH="/opt/media-client/bin:${PATH}"
 COPY --from=build /app/target/*.jar app.jar
 
 EXPOSE 8080

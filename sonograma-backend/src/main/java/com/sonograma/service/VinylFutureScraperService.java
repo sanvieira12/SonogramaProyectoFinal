@@ -53,8 +53,8 @@ public class VinylFutureScraperService {
     @Value("${sonograma.vinylfuture.timeout-ms:10000}")
     private int timeoutMs;
 
-    @Value("${sonograma.vinylfuture.prefer-archived-assets:false}")
-    private boolean preferArchivedAssets;
+    @Value("${sonograma.vinylfuture.reader-url-prefix:}")
+    private String readerUrlPrefix;
 
     public Optional<VinylPageData> scrape(String productUrl) {
         if (productUrl == null || productUrl.isBlank()) return Optional.empty();
@@ -62,37 +62,57 @@ public class VinylFutureScraperService {
         if (cached != null) return cached;
         Optional<VinylPageData> result = scrapeSinCache(productUrl);
         // Supplier outages and temporary HTTP failures must remain retryable.
-        result.ifPresent(page -> pageCache.put(productUrl, Optional.of(page)));
+        result.filter(page -> page.artist() != null).ifPresent(page -> pageCache.put(productUrl, Optional.of(page)));
         return result;
     }
 
     private Optional<VinylPageData> scrapeSinCache(String productUrl) {
-        if (preferArchivedAssets) {
-            Optional<VinylPageData> archived = buildArchivedPageData(productUrl);
-            if (archived.isPresent()) return archived;
+        Optional<VinylPageData> page = fetchProduct(productUrl, productUrl, false)
+            .or(() -> fetchViaReader(productUrl));
+        if (page.isPresent()) return page;
+
+        String alternate = productUrl.contains("://www.vinylfuture.com/")
+            ? productUrl.replace("://www.vinylfuture.com/", "://www.deejay.de/")
+            : productUrl.replace("://www.deejay.de/", "://www.vinylfuture.com/");
+        if (!alternate.equals(productUrl)) {
+            page = fetchViaReader(alternate);
+            if (page.isPresent()) return page;
         }
+        return buildArchivedPageData(productUrl);
+    }
+
+    private Optional<VinylPageData> fetchViaReader(String productUrl) {
+        if (readerUrlPrefix == null || readerUrlPrefix.isBlank()) return Optional.empty();
+        String readerUrl = readerUrlPrefix.replaceFirst("/+$", "") + "/"
+            + productUrl.replaceFirst("^https?://", "");
+        return fetchProduct(readerUrl, productUrl, true);
+    }
+
+    private Optional<VinylPageData> fetchProduct(String requestUrl, String productUrl, boolean reader) {
         try {
-            Connection.Response response = Jsoup.connect(productUrl)
+            VinylFutureRequestGate.awaitTurn();
+            Connection request = Jsoup.connect(requestUrl)
                 .userAgent(USER_AGENT)
-                .timeout(timeoutMs)
-                .followRedirects(true)
-                .ignoreHttpErrors(true)
-                .execute();
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                Optional<VinylPageData> archived = buildArchivedPageData(productUrl);
-                if (archived.isPresent()) {
-                    log.info("Recovered archived supplier media for '{}' after HTTP {}",
-                        productUrl, response.statusCode());
-                }
-                return archived;
+                .timeout(reader ? Math.max(timeoutMs, 30_000) : timeoutMs)
+                .ignoreContentType(reader);
+            if (reader) request.header("X-Respond-With", "html");
+            Document doc = request.get();
+            if (doc.selectFirst("article.product-detail, article.single_product, article.product .infos") == null) {
+                return Optional.empty();
             }
-            Document doc = response.parse();
+            String expectedId = extractProductId(productUrl).orElse(null);
+            String canonical = meta(doc, "link[rel=canonical]", "href");
+            if (expectedId != null && canonical != null
+                    && extractProductId(canonical).filter(expectedId::equals).isEmpty()) {
+                return Optional.empty();
+            }
+            doc.setBaseUri(productUrl);
             VinylPageData data = extractPageData(doc, productUrl);
-            log.debug("Scraped '{}': tracks={}, title='{}'", productUrl, data.tracks().size(), data.title());
-            return Optional.of(data);
+            return data.code() != null && data.artist() != null && data.title() != null
+                ? Optional.of(data) : Optional.empty();
         } catch (Exception e) {
-            log.warn("Cannot fetch '{}': {}", productUrl, e.getMessage());
-            return buildArchivedPageData(productUrl);
+            log.debug("Cannot fetch supplier product '{}': {}", productUrl, e.getMessage());
+            return Optional.empty();
         }
     }
 
@@ -173,7 +193,7 @@ public class VinylFutureScraperService {
             text(doc, "[itemprop=byArtist]"), text(doc, ".artist")
         );
         String title = firstNonBlank(
-            text(doc, "article.single_product .title h1"),
+            text(doc, "article.product-detail .pd-title, article.single_product .title h1"),
             text(doc, "article.product h3.title"), text(doc, ".artikel h3.title"),
             labelled.get("title"), labelled.get("titulo"), labelled.get("album"),
             jsonLd.get("name"), text(doc, "[itemprop=name]"), pageTitle
@@ -193,14 +213,15 @@ public class VinylFutureScraperService {
                 labelled.get("brand"), labelled.get("provider"),
                 text(doc, "article.single_product .labelContainer [itemprop=provider]"),
                 text(doc, "article.product .musiclabel a"), text(doc, ".musiclabel a"), text(doc, ".label"))),
-            clean(firstNonBlank(labelled.get("genre"), labelled.get("genero"), labelled.get("style"),
-                jsonLd.get("genre"), text(doc, "[itemprop=genre]"), text(doc, ".genre"), text(doc, ".style"))),
-            parseYear(firstNonBlank(labelled.get("year"), labelled.get("anio"), labelled.get("released"),
+            clean(firstNonBlank(tags(doc, "article.product-detail .style-main, article.single_product .style-main"), labelled.get("genre"), labelled.get("genero"),
+                jsonLd.get("genre"), text(doc, "[itemprop=genre]"), text(doc, ".genre"))),
+            parseYear(firstNonBlank(text(doc, "article.product-detail .infos .date-full"), labelled.get("year"), labelled.get("anio"), labelled.get("released"),
                 labelled.get("release"), jsonLd.get("datePublished"))),
-            clean(firstNonBlank(labelled.get("country"), labelled.get("pais"), jsonLd.get("country"))),
+            clean(firstNonBlank(labelled.get("country"), labelled.get("pais"), jsonLd.get("country"),
+                text(doc, "article.product-detail [itemprop=countryOfOrigin]"))),
             clean(firstNonBlank(labelled.get("format"), labelled.get("formato"),
                 text(doc, "article.single_product .product_infos .infos .medium"),
-                text(doc, "article.product .infos .medium"), text(doc, ".infos .medium"))),
+                productFormat(doc))),
             clean(firstNonBlank(labelled.get("condition"), labelled.get("condicion"))),
             clean(firstNonBlank(meta(doc, "meta[property=og:description]", "content"),
                 meta(doc, "meta[name=description]", "content"), jsonLd.get("description"),
@@ -208,8 +229,20 @@ public class VinylFutureScraperService {
             parsePrice(firstNonBlank(jsonLd.get("price"), labelled.get("price"), labelled.get("precio"))),
             resolveUrl(productUrl, image),
             resolveUrl(productUrl, firstNonBlank(labelled.get("back image"), labelled.get("back cover"))),
-            tracks
+            tracks,
+            clean(firstNonBlank(tags(doc, "article.product-detail .style-sub, article.single_product .style-sub"),
+                labelled.get("style"), labelled.get("estilo")))
         );
+    }
+
+    private String productFormat(Document doc) {
+        String format = text(doc, ".infos .medium");
+        return "excl".equalsIgnoreCase(format) ? null : format;
+    }
+
+    private String tags(Document doc, String selector) {
+        return doc.select(selector).stream().map(Element::text).filter(value -> !value.isBlank())
+            .distinct().collect(java.util.stream.Collectors.joining(", "));
     }
 
     private List<TrackInfo> extractTracks(Document doc, String productUrl, String productId) {
@@ -325,7 +358,7 @@ public class VinylFutureScraperService {
     }
 
     private String nameOf(Element element) {
-        Element name = element.selectFirst(".trackname, .track-name, [itemprop=name]");
+        Element name = element.selectFirst(".trackname, .track-name, .track-title, [itemprop=name]");
         String value = name != null ? name.text() : element.attr("data-title");
         if (value == null || value.isBlank()) {
             value = element.ownText();

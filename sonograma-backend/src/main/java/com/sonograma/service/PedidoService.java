@@ -575,6 +575,7 @@ public class PedidoService {
         if (scraped != null) {
             setIfMissing(disco.getSelloDiscografico(), disco::setSelloDiscografico, scraped.label());
             setIfMissing(disco.getGenero(), disco::setGenero, scraped.genre());
+            setIfMissing(disco.getEstilo(), disco::setEstilo, scraped.style());
             setIfMissing(disco.getPais(), disco::setPais, scraped.country());
             setIfMissing(disco.getDescripcion(), disco::setDescripcion, scraped.description());
             if (disco.getAnio() == null && scraped.year() != null) disco.setAnio(scraped.year());
@@ -632,6 +633,7 @@ public class PedidoService {
         if (scraped == null) return;
         setIfMissing(disco.getSelloDiscografico(), disco::setSelloDiscografico, scraped.label());
         setIfMissing(disco.getGenero(), disco::setGenero, scraped.genre());
+        setIfMissing(disco.getEstilo(), disco::setEstilo, scraped.style());
         setIfMissing(disco.getPais(), disco::setPais, scraped.country());
         setIfMissing(disco.getDescripcion(), disco::setDescripcion, scraped.description());
         if (disco.getAnio() == null) disco.setAnio(scraped.year());

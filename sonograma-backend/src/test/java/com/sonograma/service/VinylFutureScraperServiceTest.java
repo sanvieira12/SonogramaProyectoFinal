@@ -86,6 +86,33 @@ class VinylFutureScraperServiceTest {
     }
 
     @Test
+    void extractsSeparateGenresAndStylesFromCurrentSupplierPage() {
+        String url = "https://www.vinylfuture.com/Lee_Burton_Acid_Breeding_BLCH001_Vinyl__1258273";
+        Document doc = Jsoup.parse("""
+            <article class="product release-card product-detail">
+              <div class="artikel"><h2 class="artist">Lee Burton</h2><h1 class="pd-title">Acid Breeding</h1></div>
+              <div class="infos">
+                <span class="musiclabel"><strong>BLCH001</strong><a>BLEACH</a></span>
+                <span class="medium">12inch</span>
+                <span class="date"><span class="date-full">23.10.2026</span><span>23.OCT.26</span></span>
+              </div>
+              <p class="style-line"><a class="style-main">House</a><a class="style-sub">Tech</a>
+                <a class="style-main">Techno</a><a class="style-sub">Techno</a></p>
+            </article>
+            """, url);
+
+        VinylPageData result = localOnlyService().extractPageData(doc, url);
+        assertEquals("Lee Burton", result.artist());
+        assertEquals("Acid Breeding", result.title());
+        assertEquals("BLCH001", result.code());
+        assertEquals("BLEACH", result.label());
+        assertEquals("House, Techno", result.genre());
+        assertEquals("Tech, Techno", result.style());
+        assertEquals(2026, result.year());
+        assertEquals(null, result.country());
+    }
+
+    @Test
     void extractsYearFromReleaseInfoBlock() {
         VinylFutureScraperService localOnlyService = localOnlyService();
         String html = """

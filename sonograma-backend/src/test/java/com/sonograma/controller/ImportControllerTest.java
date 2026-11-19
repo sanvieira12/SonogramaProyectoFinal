@@ -89,7 +89,7 @@ class ImportControllerTest {
     }
 
     @Test
-    void catalogImportPersistsStructuredDataWithoutBuildingZip() throws Exception {
+    void catalogImportPersistsVerifiedSupplierMetadata() throws Exception {
         final Disco[] savedDisco = new Disco[1];
         InvoiceItem item = new InvoiceItem(
             "CAT-123", "Invoice Artist", "Invoice Album", "2x12",
@@ -101,17 +101,17 @@ class ImportControllerTest {
         );
         VinylPageData page = new VinylPageData(
             "https://www.vinylfuture.com/release_Vinyl__123",
-            "Scraped Artist", "Scraped Album", "CAT-123", "Test Label", "House", 2025,
+            "Invoice Artist", "Invoice Album", "CAT-123", "Test Label", "House", 2025,
             "Germany", "2x12", "New", "Full metadata", new BigDecimal("13.00"),
             "https://cdn.example/cover.jpg", null,
-            List.of(new TrackInfo("A1", "First Track", "https://cdn.example/a1.mp3", null))
+            List.of(new TrackInfo("A1", "First Track", "https://cdn.example/a1.mp3", null)), "Deep"
         );
         VinylPageData storedPage = new VinylPageData(
             page.sourceUrl(),
             page.artist(), page.title(), page.code(), page.label(), page.genre(), page.year(),
             page.country(), page.format(), page.condition(), page.description(), page.purchasePrice(),
             "/api/importar/vinylfuture/media/CAT-123/cover.jpg", null,
-            List.of(new TrackInfo("A1", "First Track", "/api/importar/vinylfuture/media/CAT-123/a1.mp3", null))
+            List.of(new TrackInfo("A1", "First Track", "/api/importar/vinylfuture/media/CAT-123/a1.mp3", null)), page.style()
         );
 
         when(pdfParser.parseInvoiceWithDiagnostics(any(byte[].class))).thenReturn(parseResult(invoice));
@@ -185,6 +185,9 @@ class ImportControllerTest {
         });
         assertThat(savedDisco[0]).isNotNull();
         assertThat(savedDisco[0].getProcedencia()).isEqualTo("Future");
+        assertThat(savedDisco[0].getGenero()).isEqualTo("House");
+        assertThat(savedDisco[0].getEstilo()).isEqualTo("Deep");
+        assertThat(savedDisco[0].getAnio()).isEqualTo(2025);
         verify(audioPreviewService).guardarDesdeTracks(10L, storedPage.tracks());
         verify(zipBundleService).buildZip(eq("csv"), any(), eq("VinylFuture_Invoice_0031-188471"));
         controller.shutdownImportPool();

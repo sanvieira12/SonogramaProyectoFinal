@@ -663,6 +663,7 @@ public class ImportController {
         if (page != null) {
             disco.setSelloDiscografico(page.label());
             disco.setGenero(page.genre());
+            disco.setEstilo(page.style());
             disco.setAnio(page.year());
             disco.setPais(page.country());
             disco.setDescripcion(page.description());
@@ -717,6 +718,7 @@ public class ImportController {
         if (page != null) {
             disco.setSelloDiscografico(firstNonBlank(disco.getSelloDiscografico(), page.label()));
             disco.setGenero(firstNonBlank(disco.getGenero(), page.genre()));
+            disco.setEstilo(firstNonBlank(disco.getEstilo(), page.style()));
             if (disco.getAnio() == null) {
                 disco.setAnio(page.year());
             }
@@ -799,6 +801,9 @@ public class ImportController {
             boolean pageMetadataMatch = textPairMatches(
                 item.artista(), item.album(), page.artist(), page.title()
             );
+            if (!blank(page.artist()) && !blank(page.title())) {
+                return code.equals(pageCode) && pageMetadataMatch;
+            }
             boolean urlMetadataMatch = tokenCoverage(item.artista(), normalizedUrl) >= 0.5
                 && (tokenCoverage(item.album(), normalizedUrl) >= 0.5
                     || normalizedUrl.replace(" ", "").contains(normalize(item.album()).replace(" ", "")));

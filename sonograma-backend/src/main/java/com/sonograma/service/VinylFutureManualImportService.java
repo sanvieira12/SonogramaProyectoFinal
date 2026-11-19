@@ -257,6 +257,7 @@ public class VinylFutureManualImportService {
         if (blank(disco.getCostoMoneda())) disco.setCostoMoneda("EUR");
         if (blank(disco.getSelloDiscografico())) disco.setSelloDiscografico(page.label());
         if (blank(disco.getGenero())) disco.setGenero(page.genre());
+        if (blank(disco.getEstilo())) disco.setEstilo(page.style());
         if (disco.getAnio() == null) disco.setAnio(page.year());
         if (blank(disco.getPais())) disco.setPais(page.country());
         if (blank(disco.getDescripcion())) disco.setDescripcion(page.description());

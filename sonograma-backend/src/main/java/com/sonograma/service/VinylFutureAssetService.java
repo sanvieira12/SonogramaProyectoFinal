@@ -27,6 +27,7 @@ import java.util.Comparator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import org.springframework.web.util.UriUtils;
 
 @Slf4j
@@ -43,6 +44,10 @@ public class VinylFutureAssetService {
     private static final String PUBLIC_PREFIX = "/api/importar/vinylfuture/media/";
 
     private final Path mediaDirectory;
+    @Value("${sonograma.vinylfuture.media-python:python3}")
+    private String mediaPython = "python3";
+    private volatile Path browserDownloadScript;
+    private volatile boolean supplierBrowserClientRequired;
 
     public VinylFutureAssetService(
             @Value("${sonograma.vinylfuture.media-directory:./data/vinylfuture-media}") String directory) {
@@ -107,7 +112,8 @@ public class VinylFutureAssetService {
             page.purchasePrice(),
             coverUrl,
             page.backImageUrl(),
-            tracks
+            tracks,
+            page.style()
         );
         return new AssetStoreResult(storedPage, coversDownloaded, mp3Downloaded, failedMediaDownloads);
     }
@@ -212,6 +218,10 @@ public class VinylFutureAssetService {
 
     private void downloadToWithRetries(String sourceUrl, Path target, int maxSize, String accept)
             throws IOException {
+        if (supplierBrowserClientRequired && isSupplierMedia(sourceUrl)) {
+            downloadWithBrowserClient(sourceUrl, target, maxSize, accept);
+            return;
+        }
         IOException lastError = null;
         for (int attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
             try {
@@ -223,6 +233,15 @@ public class VinylFutureAssetService {
                 return;
             } catch (IOException ex) {
                 lastError = ex;
+                if (ex instanceof AssetDownloadException failure
+                        && Integer.valueOf(403).equals(failure.httpStatus())) {
+                    if (isSupplierMedia(sourceUrl)) {
+                        supplierBrowserClientRequired = true;
+                        downloadWithBrowserClient(sourceUrl, target, maxSize, accept);
+                        return;
+                    }
+                    throw ex;
+                }
                 if (attempt >= MAX_DOWNLOAD_ATTEMPTS) {
                     break;
                 }
@@ -232,6 +251,59 @@ public class VinylFutureAssetService {
             }
         }
         throw lastError;
+    }
+
+    boolean isSupplierMedia(String url) {
+        try {
+            URI uri = URI.create(url);
+            return "https".equalsIgnoreCase(uri.getScheme())
+                && List.of("www.deejay.de", "www.vinylfuture.com").contains(uri.getHost())
+                && uri.getPort() == -1 && uri.getUserInfo() == null
+                && (uri.getPath().startsWith("/images/") || uri.getPath().startsWith("/streamit/"));
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    private synchronized Path browserDownloadScript() throws IOException {
+        if (browserDownloadScript == null) {
+            Path script = Files.createTempFile("sonograma-media-", ".py");
+            try (InputStream input = getClass().getResourceAsStream("/media/download_supplier_media.py")) {
+                if (input == null) throw new IOException("Falta el cliente de descarga multimedia");
+                Files.copy(input, script, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException ex) {
+                Files.deleteIfExists(script);
+                throw ex;
+            }
+            script.toFile().deleteOnExit();
+            browserDownloadScript = script;
+        }
+        return browserDownloadScript;
+    }
+
+    void downloadWithBrowserClient(String url, Path target, int maxSize, String accept)
+            throws IOException {
+        VinylFutureRequestGate.awaitTurn();
+        Process process = new ProcessBuilder(mediaPython, browserDownloadScript().toString(),
+            url, target.toString(), Integer.toString(maxSize), accept)
+            .redirectErrorStream(true).start();
+        try {
+            if (!process.waitFor(45, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("Tiempo agotado en cliente multimedia compatible con Chrome");
+            }
+            String result = new String(process.getInputStream().readNBytes(4096), StandardCharsets.UTF_8).strip();
+            if (process.exitValue() != 0) {
+                throw new IOException("Cliente multimedia: " + result);
+            }
+            if (Files.size(target) > maxSize) throw new IOException("Asset supera el límite permitido");
+            validateDownloadedAsset(target, accept);
+            log.info("Asset VinylFuture recuperado con cliente compatible con Chrome: {}", url);
+        } catch (InterruptedException ex) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new IOException("Descarga multimedia interrumpida", ex);
+        }
     }
 
     private void downloadTo(String sourceUrl, Path target, int maxSize, String accept) throws IOException {
