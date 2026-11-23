@@ -322,8 +322,12 @@ public class ImportController {
             job.complete(summary);
         } catch (Exception ex) {
             log.error("Falló job VinylFuture {}: {}", job.jobId, ex.getMessage(), ex);
-            pedidoService.marcarImportacionVinylFutureFallida(session.parseResult().invoice().numeroFactura());
             job.fail(safeUserError(ex));
+            try {
+                pedidoService.marcarImportacionVinylFutureFallida(session.parseResult().invoice().numeroFactura());
+            } catch (Exception statusError) {
+                log.error("No se pudo marcar la factura fallida {}", job.jobId, statusError);
+            }
         }
     }
 
@@ -573,8 +577,9 @@ public class ImportController {
             } catch (Exception ex) {
                 failedImportCopies += item.cantidad() != null ? item.cantidad() : 1;
                 if (job != null) job.errorItem(item, safeUserError(ex));
-                log.warn("No se pudo guardar en BD: {} - {}: {}",
-                    item.artista(), item.album(), ex.getMessage());
+                throw new IllegalStateException(
+                    "No se pudo completar la importación: falló el guardado de " + catalogCode
+                        + ". No se guardaron cambios de catálogo de este intento. Podés reintentar cuando se resuelva el problema.", ex);
             }
         }
 
@@ -1024,7 +1029,7 @@ public class ImportController {
 
         private synchronized void fail(String error) {
             String message = error == null || error.isBlank() ? "Falló la importación" : error;
-            errors.add(message);
+            errors.add(0, message);
             status = VinylFutureImportJobStatus.FAILED;
             currentStep = "Falló la importación";
             completedAt = LocalDateTime.now();

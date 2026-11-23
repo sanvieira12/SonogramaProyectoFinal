@@ -45,6 +45,9 @@ public class VinylFutureSearchService {
         "le", "les", "lp", "of", "the", "und", "vinyl", "vol"
     );
 
+    @Value("${sonograma.vinylfuture.media-python:python3}")
+    private String mediaPython = "python3";
+
     private final Map<String, String> searchCache = new ConcurrentHashMap<>();
 
     @Value("${sonograma.vinylfuture.base-url:https://www.deejay.de/}")
@@ -62,7 +65,24 @@ public class VinylFutureSearchService {
     @Value("${sonograma.vinylfuture.timeout-ms:10000}")
     private int timeoutMs;
 
+    @Value("${sonograma.vinylfuture.product-url-overrides:}")
+    private String productUrlOverrides = "";
+
+    Optional<String> configuredProductUrl(InvoiceItem item) {
+        if (productUrlOverrides == null || item.codigoCatalogo() == null) return Optional.empty();
+        for (String entry : productUrlOverrides.split("[;\r\n]+")) {
+            String[] pair = entry.split("=", 2);
+            if (pair.length != 2 || !item.codigoCatalogo().strip().equalsIgnoreCase(pair[0].strip())) continue;
+            String url = pair[1].strip().replaceFirst("/lang_[a-z]{2}/?$", "");
+            if (!PRODUCT_URL.matcher(url).matches()) throw new IllegalArgumentException("Enlace configurado de VinylFuture inválido para " + item.codigoCatalogo());
+            return Optional.of(url);
+        }
+        return Optional.empty();
+    }
+
     public Optional<String> buscar(InvoiceItem item) {
+        Optional<String> configured = configuredProductUrl(item);
+        if (configured.isPresent()) return configured;
         String cacheKey = normalize(item.codigoCatalogo() + "|" + item.artista() + "|" + item.album());
         String cached = searchCache.get(cacheKey);
         if (cached != null) return Optional.of(cached);
@@ -108,6 +128,17 @@ public class VinylFutureSearchService {
         if (query == null || query.isBlank()) return List.of();
         throttle();
         String searchUrl = trailingSlash(supplierBaseUrl) + encodePathSegment(query);
+        try {
+            Document doc = VinylFuturePageClient.fetch(mediaPython, searchUrl);
+            LinkedHashSet<String> links = new LinkedHashSet<>();
+            for (Element link : doc.select("link[rel=canonical], a[href]")) {
+                String href = link.attr("abs:href").replaceFirst("/lang_[a-z]{2}/?$", "");
+                if (PRODUCT_URL.matcher(href).matches()) links.add(href);
+            }
+            if (!links.isEmpty()) return List.copyOf(links);
+        } catch (Exception ex) {
+            log.debug("Cliente HTML del proveedor no disponible para '{}': {}", query, ex.getMessage());
+        }
         List<String> readerLinks = searchViaReader(searchUrl);
         if (!readerLinks.isEmpty()) return readerLinks;
         try {

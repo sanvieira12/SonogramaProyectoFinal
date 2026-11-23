@@ -79,5 +79,40 @@ class SupplierMediaTest(unittest.TestCase):
             self.run_download([Response(chunks=())])
 
 
+
+class SupplierPageTest(unittest.TestCase):
+    def test_public_html_client_checks_redirect_hosts_and_writes_only_html(self):
+        source = Path(__file__).parents[2] / 'main/resources/media/fetch_supplier_page.py'
+        fake = types.ModuleType('curl_cffi')
+        fake.requests = types.SimpleNamespace()
+        with patch.dict(sys.modules, {'curl_cffi': fake}):
+            spec = importlib.util.spec_from_file_location('supplier_page', source)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        calls = []
+        responses = [Response(content_type='text/html', chunks=(b'<article>Test</article>',))]
+        class Session:
+            def __init__(self, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def get(self, url, **kwargs):
+                calls.append(url)
+                return responses.pop(0)
+        fake.requests.Session = Session
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'page.html'
+            module.fetch('https://www.deejay.de/CAT123', target)
+            self.assertEqual(target.read_bytes(), b'<article>Test</article>')
+            self.assertEqual(calls, ['https://www.vinylfuture.com/CAT123'])
+            responses.append(Response(status=302, location='https://localhost/private'))
+            with self.assertRaisesRegex(ValueError, 'URL'):
+                module.fetch('https://www.deejay.de/CAT123', target)
+            responses.append(Response(content_type='application/json'))
+            with self.assertRaisesRegex(ValueError, 'HTML'):
+                module.fetch('https://www.deejay.de/CAT123', target)
+
 if __name__ == '__main__':
     unittest.main()

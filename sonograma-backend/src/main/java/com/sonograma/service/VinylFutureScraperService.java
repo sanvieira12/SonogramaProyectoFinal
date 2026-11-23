@@ -47,6 +47,9 @@ public class VinylFutureScraperService {
     private static final Pattern YEAR = Pattern.compile("\\b(19\\d{2}|20\\d{2})\\b");
     private static final Pattern PRICE = Pattern.compile("([0-9]+(?:[.,][0-9]{1,2})?)");
 
+    @Value("${sonograma.vinylfuture.media-python:python3}")
+    private String mediaPython = "python3";
+
     private final ObjectMapper objectMapper;
     private final Map<String, Optional<VinylPageData>> pageCache = new ConcurrentHashMap<>();
 
@@ -67,7 +70,8 @@ public class VinylFutureScraperService {
     }
 
     private Optional<VinylPageData> scrapeSinCache(String productUrl) {
-        Optional<VinylPageData> page = fetchProduct(productUrl, productUrl, false)
+        Optional<VinylPageData> page = fetchBrowserPage(productUrl)
+            .or(() -> fetchProduct(productUrl, productUrl, false))
             .or(() -> fetchViaReader(productUrl));
         if (page.isPresent()) return page;
 
@@ -79,6 +83,16 @@ public class VinylFutureScraperService {
             if (page.isPresent()) return page;
         }
         return buildArchivedPageData(productUrl);
+    }
+
+    private Optional<VinylPageData> fetchBrowserPage(String productUrl) {
+        try {
+            Document doc = VinylFuturePageClient.fetch(mediaPython, productUrl);
+            return parseProductDocument(doc, productUrl);
+        } catch (Exception ex) {
+            log.debug("No se pudo leer ficha con cliente compatible: {}", ex.getMessage());
+            return Optional.empty();
+        }
     }
 
     private Optional<VinylPageData> fetchViaReader(String productUrl) {
@@ -97,6 +111,14 @@ public class VinylFutureScraperService {
                 .ignoreContentType(reader);
             if (reader) request.header("X-Respond-With", "html");
             Document doc = request.get();
+            return parseProductDocument(doc, productUrl);
+        } catch (Exception e) {
+            log.debug("Cannot fetch supplier product '{}': {}", productUrl, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<VinylPageData> parseProductDocument(Document doc, String productUrl) {
             if (doc.selectFirst("article.product-detail, article.single_product, article.product .infos") == null) {
                 return Optional.empty();
             }
@@ -110,10 +132,6 @@ public class VinylFutureScraperService {
             VinylPageData data = extractPageData(doc, productUrl);
             return data.code() != null && data.artist() != null && data.title() != null
                 ? Optional.of(data) : Optional.empty();
-        } catch (Exception e) {
-            log.debug("Cannot fetch supplier product '{}': {}", productUrl, e.getMessage());
-            return Optional.empty();
-        }
     }
 
     Optional<VinylPageData> buildArchivedPageData(String productUrl) {

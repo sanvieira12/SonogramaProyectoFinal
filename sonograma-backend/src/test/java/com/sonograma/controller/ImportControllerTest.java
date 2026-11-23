@@ -462,6 +462,32 @@ class ImportControllerTest {
         controller.shutdownImportPool();
     }
 
+    @Test
+    void databaseFailureStopsTheJobAndKeepsOriginalError() throws Exception {
+        InvoiceItem first = new InvoiceItem("ENF003V", "Break 3000", "Plastique People", "12", BigDecimal.TEN, 1, BigDecimal.TEN);
+        InvoiceItem next = new InvoiceItem("NEXT", "Next", "Release", "12", BigDecimal.TEN, 1, BigDecimal.TEN);
+        ParsedInvoice invoice = invoice(List.of(first, next), 2, "INV-DB-FAIL");
+        when(pdfParser.parseInvoiceWithDiagnostics(any(byte[].class))).thenReturn(parseResult(invoice));
+        when(searchService.buscar(any())).thenReturn(Optional.empty());
+        when(catalogStockService.addStock(eq("ENF003V"), eq(1), any(), any()))
+            .thenThrow(new org.springframework.dao.DataIntegrityViolationException("duplicate"));
+        org.mockito.Mockito.doThrow(new IllegalStateException("status failed"))
+            .when(pedidoService).marcarImportacionVinylFutureFallida("INV-DB-FAIL");
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        ImportController controller = controller();
+        try {
+            var started = controller.importarFacturaAlCatalogo(new MockMultipartFile("file", "invoice.pdf", "application/pdf", "pdf".getBytes()));
+            await().untilAsserted(() -> {
+                var job = controller.obtenerJobVinylFuture(started.getBody().jobId()).getBody();
+                assertThat(job.status()).isEqualTo(VinylFutureImportJobStatus.FAILED);
+                assertThat(job.errors().getFirst()).contains("ENF003V");
+            });
+            org.mockito.Mockito.verify(catalogStockService, org.mockito.Mockito.never()).addStock(eq("NEXT"), org.mockito.ArgumentMatchers.anyInt(), any(), any());
+        } finally {
+            controller.shutdownImportPool();
+        }
+    }
+
     private ImportController controller() {
         return new ImportController(
             pdfParser, searchService, scraperService, assetService, csvExportService,

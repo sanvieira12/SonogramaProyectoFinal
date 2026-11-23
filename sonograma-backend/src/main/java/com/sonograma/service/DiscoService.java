@@ -629,6 +629,7 @@ public class DiscoService {
             if (hasHistoricalReferences(id)) {
                 disco.setCatalogDeletedAt(LocalDateTime.now());
                 disco.setCatalogDeletedBy(normalizeDeletedBy(deletedBy));
+                disco.setVinylFutureSupplierCodeNormalized(null);
                 discoRepository.saveAndFlush(disco);
                 log.info("Disco {} excluido permanentemente del catálogo conservando historial", id);
                 return;

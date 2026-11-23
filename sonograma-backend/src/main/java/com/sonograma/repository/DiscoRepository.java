@@ -17,6 +17,11 @@ import org.springframework.data.domain.Page;
 
 public interface DiscoRepository extends JpaRepository<Disco, Long> {
 
+    @org.springframework.data.jpa.repository.Modifying
+    @Query("UPDATE Disco d SET d.vinylFutureSupplierCodeNormalized = null WHERE d.catalogDeletedAt IS NOT NULL AND d.vinylFutureSupplierCodeNormalized = :identity")
+    int releaseDeletedVinylFutureIdentity(@Param("identity") String identity);
+
+
     String ECOMMERCE_FILTERS = """
         WHERE d.catalogDeletedAt IS NULL
           AND (:condicion IS NULL OR d.condicion = :condicion)

@@ -66,6 +66,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DiscoPermanentDeletionIntegrationTest {
 
     @Autowired private DiscoService discoService;
+    @Autowired private VinylFutureCatalogStockService vinylStock;
     @Autowired private DiscoQrCopyService discoQrCopyService;
     @Autowired private QRService qrService;
     @Autowired private DiscoRepository discoRepository;
@@ -212,6 +213,8 @@ class DiscoPermanentDeletionIntegrationTest {
     @Test
     void historicalSaleIsPreservedBehindPermanentCatalogTombstone() {
         Disco disco = saveDisco("SOLD-1");
+        disco.setVinylFutureSupplierCodeNormalized("SOLD-1");
+        discoRepository.saveAndFlush(disco);
         Venta venta = saveSale(disco);
 
         discoService.eliminarDisco(disco.getIdDisco(), "admin-user");
@@ -221,6 +224,7 @@ class DiscoPermanentDeletionIntegrationTest {
         assertThat(discoRepository.findById(disco.getIdDisco())).isEmpty();
         assertThat(discoRepository.findAll()).noneMatch(item -> item.getIdDisco().equals(disco.getIdDisco()));
         assertThat(physicalDiscoCount(disco.getIdDisco())).isEqualTo(1);
+        assertThat(discoRepository.findByIdIncludingCatalogDeleted(disco.getIdDisco()).orElseThrow().getVinylFutureSupplierCodeNormalized()).isNull();
         assertThat(entityManager.createNativeQuery(
                         "SELECT catalog_deleted_by FROM disco WHERE id_disco = " + disco.getIdDisco())
                 .getSingleResult()).isEqualTo("admin-user");
@@ -1165,6 +1169,31 @@ class DiscoPermanentDeletionIntegrationTest {
 
         assertThat(discoQrCopyRepository.findById(copy.getId())).get()
                 .extracting(DiscoQrCopy::getEstado).isEqualTo(EstadoCopiaDisco.DISPONIBLE);
+    }
+
+    @Test
+    void archivedSupplierIdentityCanBeReceivedAgainWithoutRevivingSoldHistory() {
+        Disco archived = saveDisco("ENF003V");
+        archived.setVinylFutureSupplierCodeNormalized("ENF003V");
+        archived.setCatalogDeletedAt(LocalDateTime.now());
+        archived.setEstado(EstadoDisco.VENDIDO);
+        archived = discoRepository.saveAndFlush(archived);
+        Long archivedId = archived.getIdDisco();
+        var result = vinylStock.addStock("ENF003V", 1,
+            () -> Disco.builder().codigoInterno("ENF003V").codigoQr("new-vf-identity")
+                .artista("Break 3000").album("Plastique People").pricingMode(PricingMode.AUTO).build(),
+            ignored -> { });
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(result.disco().getIdDisco()).isNotEqualTo(archivedId);
+        assertThat(result.addedCopies()).isEqualTo(1);
+        Disco retained = discoRepository.findByIdIncludingCatalogDeleted(archivedId).orElseThrow();
+        assertThat(retained.getCatalogDeletedAt()).isNotNull();
+        assertThat(retained.getEstado()).isEqualTo(EstadoDisco.VENDIDO);
+        assertThat(retained.getCodigoInterno()).isEqualTo("ENF003V");
+        assertThat(retained.getVinylFutureSupplierCodeNormalized()).isNull();
+        assertThat(discoRepository.findByVinylFutureSupplierCodeNormalized("ENF003V"))
+            .get().extracting(Disco::getIdDisco).isEqualTo(result.disco().getIdDisco());
     }
 
     private Disco saveDisco(String code) {

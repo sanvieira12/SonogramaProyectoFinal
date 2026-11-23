@@ -13,6 +13,19 @@ class VinylFutureSearchServiceTest {
     private final VinylFutureSearchService service = new VinylFutureSearchService();
 
     @Test
+    void usesVerifiedConfiguredUrlForExactSupplierCode() throws Exception {
+        var field = VinylFutureSearchService.class.getDeclaredField("productUrlOverrides");
+        field.setAccessible(true);
+        field.set(service, "RM_SERIES.2=https://www.vinylfuture.com/Ricky_Montanari_RM_SERIES2_RM_SERIES2_Vinyl__1214939/lang_es");
+        assertThat(service.buscar(item("RM_SERIES.2", "Ricky Montanari", "RM_SERIES2")))
+            .contains("https://www.vinylfuture.com/Ricky_Montanari_RM_SERIES2_RM_SERIES2_Vinyl__1214939");
+        assertThat(service.configuredProductUrl(item("RM_SERIES2", "Other", "Other"))).isEmpty();
+        field.set(service, "RM_SERIES.2=https://evil.example/file");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.buscar(item("RM_SERIES.2", "Ricky Montanari", "RM_SERIES2")))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectsAnOlderProductThatReusesTheSameCatalogueCode() {
         InvoiceItem item = item("SDT002", "Das Firmament", "Malware Bizarre");
 

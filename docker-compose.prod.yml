@@ -52,6 +52,7 @@ services:
       SONOGRAMA_GOOGLE_REDIRECT_URI: ${SONOGRAMA_GOOGLE_REDIRECT_URI:-https://tiendasonograma.com/api/login/oauth2/code/google}
       DISCOGS_TOKEN: ${DISCOGS_TOKEN:-}
       DISCOGS_COVERS_DIRECTORY: /opt/sonograma/data/discogs-covers
+      VINYLFUTURE_PRODUCT_URL_OVERRIDES: ${VINYLFUTURE_PRODUCT_URL_OVERRIDES:-}
       VINYLFUTURE_MEDIA_DIRECTORY: /opt/sonograma/data/vinylfuture-media
       VINYLFUTURE_BASE_URL: ${VINYLFUTURE_BASE_URL:-https://www.deejay.de/}
       VINYLFUTURE_ARCHIVE_INDEX_URL: ${VINYLFUTURE_ARCHIVE_INDEX_URL:-https://monthlyvinyl.net/r/}

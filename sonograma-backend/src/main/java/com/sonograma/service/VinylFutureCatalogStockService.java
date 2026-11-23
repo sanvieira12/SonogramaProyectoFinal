@@ -40,6 +40,9 @@ public class VinylFutureCatalogStockService {
         }
         String identity = identityNormalizer.normalize(supplierCode);
         validateIdentityLength(identity);
+        // Deleted products retain their original code and historical references,
+        // but must not reserve the active supplier identity forever.
+        if (identity != null) discoRepository.releaseDeletedVinylFutureIdentity(identity);
         Disco existing = resolveExisting(identity, true);
         boolean isNew = existing == null;
         Disco disco = isNew ? newProductFactory.get() : existing;
