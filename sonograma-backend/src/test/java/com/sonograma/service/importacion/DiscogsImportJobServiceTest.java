@@ -959,7 +959,7 @@ class DiscogsImportJobServiceTest {
     }
 
     @Test
-    void deletingReceivedCopyDoesNotMakeExactSourceRowEligibleAgain() {
+    void withdrawingReceivedConsignorCopyDoesNotMakeExactSourceRowEligibleAgain() {
         DiscogsImportJob first = completedJob("deletable-source.xlsx", "deleted-copy-replay");
         rowRepository.save(parsedRow(first, 10, 100L));
         service.importParsedRows(first.getIdDiscogsImportJob());
@@ -967,7 +967,9 @@ class DiscogsImportJobServiceTest {
         Long copyId = qrCopyRepository.findByIdDiscoOrderByCopyNumber(product.getIdDisco())
                 .get(0).getId();
 
-        discoService.eliminarCopia(product.getIdDisco(), copyId);
+        discoService.retirarCopia(product.getIdDisco(), copyId,
+                com.sonograma.enums.DisposicionCopiaReason.RETURNED_TO_PROVIDER,
+                "Devuelta al consignante", "test");
 
         DiscogsImportJob replay = completedJob("deletable-source-renamed.xlsx", "deleted-copy-replay");
         rowRepository.save(parsedRow(replay, 10, 100L));
@@ -976,7 +978,8 @@ class DiscogsImportJobServiceTest {
         assertThat(imported.getImported()).isZero();
         assertThat(imported.getAlreadyImported()).isEqualTo(1);
         assertThat(discoRepository.findAll()).singleElement().satisfies(remaining ->
-                assertThat(qrCopyRepository.findByIdDiscoOrderByCopyNumber(remaining.getIdDisco())).isEmpty());
+                assertThat(qrCopyRepository.findByIdDiscoOrderByCopyNumber(remaining.getIdDisco()))
+                        .singleElement().satisfies(copy -> assertThat(copy.getEstado()).isEqualTo(EstadoCopiaDisco.REMOVED)));
     }
 
     @Test
@@ -1318,6 +1321,74 @@ class DiscogsImportJobServiceTest {
                     assertThat(row.getCoverErrorCode()).isEqualTo("COVER_UNAVAILABLE");
                     assertThat(row.getWarningMessage()).contains("portada local no estaba disponible");
                 });
+    }
+
+    @Test
+    void bulkRetryRecoversAuthenticationFailuresIncludingLegacyRows() throws Exception {
+        when(apiClient.newSession()).thenReturn(new DiscogsApiClient.ImportSession());
+        when(apiClient.fetch(any(DiscogsApiClient.ImportSession.class), anyString(), anyLong()))
+                .thenReturn(DiscogsApiClient.FetchResult.failure(false, 0, "Discogs devolvió HTTP 401"));
+        var created = service.createJob(workbookWithUrls(List.of(
+                "https://discogs.com/release/9001", "https://discogs.com/release/9002")));
+        await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> {
+            var current = service.getJob(created.getId());
+            assertThat(current.getStatus()).startsWith("completed");
+            assertThat(current.getMetadataFailed()).isEqualTo(2);
+            assertThat(current.getErrorMessage()).contains("autenticación", "HTTP 401");
+            assertThat(current.getRows()).allSatisfy(row ->
+                    assertThat(row.getMetadataErrorCode()).isEqualTo(DiscogsApiClient.AUTHENTICATION_ERROR_CODE));
+        });
+        var legacy = rowRepository.findByJobIdDiscogsImportJobOrderBySourceExcelRowNumber(created.getId()).getFirst();
+        legacy.setMetadataErrorCode("DISCOGS_METADATA_FAILED");
+        legacy.setWarningMessage("PRICE_UNDEFINED — SIN PRECIO MANUAL_REVIEW_REQUIRED — DISCOGS_METADATA_UNAVAILABLE — Discogs devolvió HTTP 401");
+        rowRepository.saveAndFlush(legacy);
+        assertThat(service.importParsedRows(created.getId()).getImported()).isZero();
+        when(apiClient.fetch(any(DiscogsApiClient.ImportSession.class), anyString(), anyLong()))
+                .thenAnswer(inv -> successResult(inv.getArgument(2)));
+        service.retryPendingRows(created.getId());
+        await().atMost(Duration.ofSeconds(8)).untilAsserted(() -> {
+            var recovered = service.getJob(created.getId());
+            assertThat(recovered.getStatus()).startsWith("completed");
+            assertThat(recovered.getMetadataFetched()).isEqualTo(2);
+            assertThat(recovered.getMetadataFailed()).isZero();
+            assertThat(recovered.getErrorMessage()).isNull();
+            assertThat(recovered.getRows()).allSatisfy(row -> {
+                assertThat(row.getWarningMessage()).doesNotContain("HTTP 401", "DISCOGS_AUTHENTICATION_FAILED");
+            });
+        });
+        assertThat(rowRepository.findById(legacy.getIdDiscogsImportRow()).orElseThrow().getWarningMessage())
+                .contains("PRICE_UNDEFINED");
+        assertThat(service.importParsedRows(created.getId()).getImported()).isEqualTo(2);
+        service.retryPendingRows(created.getId());
+        await().atMost(Duration.ofSeconds(8)).untilAsserted(() ->
+                assertThat(service.getJob(created.getId()).getStatus()).startsWith("completed"));
+        service.importParsedRows(created.getId());
+        assertThat(discoRepository.findAll().stream().mapToLong(product ->
+                qrCopyRepository.findByIdDiscoOrderByCopyNumber(product.getIdDisco()).size()).sum()).isEqualTo(2);
+    }
+
+    @Test
+    void excelConsignorCodeBelongsToEachNewCopyEvenWhenReleaseIsShared() {
+        var job = completedJob("consignor-codes.xlsx");
+        var first = parsedRow(job, 2, 999L);
+        first.setInternalCode("Z");
+        first.setManualGenre("Deep House, Minimal");
+        first.setGenre("Deep House, Minimal");
+        var second = parsedRow(job, 3, 999L);
+        second.setInternalCode("OTHER");
+        rowRepository.saveAllAndFlush(List.of(first, second));
+        var result = service.importParsedRows(job.getIdDiscogsImportJob());
+        assertThat(result.getImported()).isEqualTo(2);
+        assertThat(discoRepository.count()).isEqualTo(1);
+        var zCopies = qrCopyRepository.findByManualCustomerCodeOrderByCopyNumber("Z");
+        var otherCopies = qrCopyRepository.findByManualCustomerCodeOrderByCopyNumber("OTHER");
+        assertThat(zCopies).hasSize(1);
+        assertThat(otherCopies).hasSize(1);
+        assertThat(zCopies.getFirst().getId()).isNotEqualTo(otherCopies.getFirst().getId());
+        assertThat(zCopies.getFirst().getIdDisco()).isEqualTo(otherCopies.getFirst().getIdDisco());
+        service.importParsedRows(job.getIdDiscogsImportJob());
+        assertThat(qrCopyRepository.findByManualCustomerCodeOrderByCopyNumber("Z")).hasSize(1);
+        assertThat(qrCopyRepository.findByManualCustomerCodeOrderByCopyNumber("OTHER")).hasSize(1);
     }
 
     private MockMultipartFile fixture() throws Exception {

@@ -18,6 +18,7 @@ import com.sonograma.service.AudioPreviewService;
 import com.sonograma.service.DiscoQrCopyService;
 import com.sonograma.service.DiscoEstadoService;
 import com.sonograma.service.DiscogsCatalogStockService;
+import com.sonograma.service.DiscogsManualBatchService;
 import com.sonograma.service.PreVentaCodeMatcher;
 import com.sonograma.service.ImportMetadataNormalizer;
 import lombok.RequiredArgsConstructor;
@@ -60,6 +61,7 @@ public class DiscogsImportJobService {
     private final DiscoQrCopyService qrCopyService;
     private final PreVentaCodeMatcher preVentaCodeMatcher;
     private final DiscogsCatalogStockService catalogStockService;
+    private final DiscogsManualBatchService manualBatchService;
     private final DiscoEstadoService discoEstadoService;
     private final ExecutorService jobExecutor = Executors.newSingleThreadExecutor();
 
@@ -238,14 +240,13 @@ public class DiscogsImportJobService {
 
     public DiscogsImportJobDTO retryPendingRows(Long jobId) {
         List<Long> rowIds = new TransactionTemplate(transactionManager).execute(status ->
-                rowRepository.findByJobIdDiscogsImportJobAndStatusInOrderBySourceExcelRowNumber(
-                                jobId,
-                                List.of(
-                                        DiscogsImportRowStatus.PENDING_RETRY,
-                                        DiscogsImportRowStatus.RATE_LIMITED,
-                                        DiscogsImportRowStatus.FAILED
-                                )
-                        ).stream()
+                rowRepository.findByJobIdDiscogsImportJobOrderBySourceExcelRowNumber(jobId).stream()
+                        .filter(row -> row.getImportedCatalogProduct() == null
+                                && row.getStatus() != DiscogsImportRowStatus.IGNORED)
+                        .filter(row -> row.getMetadataStatus() == DiscogsMetadataStatus.FAILED
+                                || Set.of(DiscogsImportRowStatus.PENDING_RETRY,
+                                        DiscogsImportRowStatus.RATE_LIMITED, DiscogsImportRowStatus.FAILED)
+                                        .contains(row.getStatus()))
                         .filter(row -> row.getDiscogsId() != null && row.getDiscogsType() != null)
                         .peek(row -> {
                             row.setStatus(DiscogsImportRowStatus.PARSED);
@@ -333,6 +334,14 @@ public class DiscogsImportJobService {
                     receipt.createdCopies(),
                     row.getManualPriceUyu(),
                     normalizePhysicalCondition(row.getManualCondition()));
+            if (!blank(row.getInternalCode())) {
+                // The Excel code identifies the consignor of these specific copies.
+                // Never reassign older copies when the catalog release is shared.
+                manualBatchService.assignCopiesToBatch(
+                        manualBatchService.findOrCreateOpenBatch(row.getInternalCode()),
+                        receipt.createdCopies(), row.getManualPriceUyu(),
+                        normalizePhysicalCondition(row.getManualCondition()));
+            }
             storeOptionalTracks(row, disco, parseTracks(row.getTracksJson()));
             row.setImportedCatalogProduct(disco);
             row.setStatus(DiscogsImportRowStatus.IMPORTED);
@@ -733,7 +742,9 @@ public class DiscogsImportJobService {
                 row.setYoutubeStatus(DiscogsYoutubeStatus.PENDING);
                 row.setCatalogImportStatus(DiscogsCatalogImportStatus.PENDING);
             } else {
-                String code = "master".equals(source.discogsType())
+                String code = result.authenticationFailed()
+                        ? DiscogsApiClient.AUTHENTICATION_ERROR_CODE
+                        : "master".equals(source.discogsType())
                         ? "MASTER_RESOLUTION_FAILED"
                         : "DISCOGS_METADATA_FAILED";
                 row.setStatus(DiscogsImportRowStatus.PARSED);
@@ -743,7 +754,9 @@ public class DiscogsImportJobService {
                 row.setCoverStatus(DiscogsCoverStatus.NOT_APPLICABLE);
                 row.setYoutubeStatus(DiscogsYoutubeStatus.NOT_APPLICABLE);
                 row.setCatalogImportStatus(DiscogsCatalogImportStatus.MANUAL_REVIEW);
-                appendWarning(row, "master".equals(source.discogsType())
+                appendWarning(row, result.authenticationFailed()
+                        ? DiscogsApiClient.AUTHENTICATION_ERROR_CODE + " — " + DiscogsApiClient.AUTHENTICATION_MESSAGE
+                        : "master".equals(source.discogsType())
                         ? "MANUAL_REVIEW_REQUIRED — MASTER_RESOLUTION_REVIEW_REQUIRED — "
                             + firstNonBlank(result.errorMessage(), "No se pudo resolver el master a un release.")
                         : "MANUAL_REVIEW_REQUIRED — DISCOGS_METADATA_UNAVAILABLE — "
@@ -761,6 +774,7 @@ public class DiscogsImportJobService {
     private void saveMetadataResult(Long rowId, DiscogsApiClient.FetchResult result) {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             DiscogsImportRow row = rowRepository.findById(rowId).orElseThrow();
+            clearAuthenticationWarning(row);
             row.setMasterId(result.masterId());
             row.setResolvedReleaseId(result.resolvedReleaseId());
             row.setArtist(firstNonBlank(result.artist(), row.getArtist()));
@@ -930,6 +944,13 @@ public class DiscogsImportJobService {
             job.setStatus(warnings
                     ? DiscogsImportJobStatus.COMPLETED_WITH_WARNINGS
                     : DiscogsImportJobStatus.COMPLETED);
+            if (job.getRows().stream().anyMatch(row -> row.getMetadataStatus() == DiscogsMetadataStatus.FAILED
+                    && (DiscogsApiClient.AUTHENTICATION_ERROR_CODE.equals(row.getMetadataErrorCode())
+                        || contains(row.getWarningMessage(), "HTTP 401")))) {
+                job.setErrorMessage(DiscogsApiClient.AUTHENTICATION_MESSAGE);
+            } else if (DiscogsApiClient.AUTHENTICATION_MESSAGE.equals(job.getErrorMessage())) {
+                job.setErrorMessage(null);
+            }
             job.setStage(DiscogsImportStage.COMPLETED);
             jobRepository.save(job);
         });
@@ -951,6 +972,17 @@ public class DiscogsImportJobService {
             job.setStage(stage);
             jobRepository.save(job);
         });
+    }
+
+    private void clearAuthenticationWarning(DiscogsImportRow row) {
+        String warning = row.getWarningMessage();
+        if (blank(warning)) return;
+        warning = warning.replace(DiscogsApiClient.AUTHENTICATION_ERROR_CODE + " — "
+                + DiscogsApiClient.AUTHENTICATION_MESSAGE, "");
+        for (String code : List.of("DISCOGS_METADATA_UNAVAILABLE", "MASTER_RESOLUTION_REVIEW_REQUIRED")) {
+            warning = warning.replace("MANUAL_REVIEW_REQUIRED — " + code + " — Discogs devolvió HTTP 401", "");
+        }
+        row.setWarningMessage(warning.isBlank() ? null : warning.trim());
     }
 
     private void appendWarning(DiscogsImportRow row, String warning) {

@@ -181,6 +181,33 @@ describe('DiscogsTab Excel import', () => {
     expect(screen.getByRole('button', { name: 'Confirmar recepción (0)' })).toBeDisabled()
   })
 
+  it('groups legacy and current authentication failures and enables bulk metadata retry', async () => {
+    const failedJob = {
+      ...completedJob,
+      metadataFetched: 0, metadataFailed: 2, metadataPending: 0, failed: 0, rateLimited: 0,
+      readyToImport: 0, newCopiesToReceive: 0, canConfirm: false,
+      rows: [
+        { ...completedJob.rows[0], id: 1, metadataStatus: 'failed',
+          metadataErrorCode: 'DISCOGS_METADATA_FAILED', internalCode: 'Z',
+          warningMessage: 'MANUAL_REVIEW_REQUIRED — DISCOGS_METADATA_UNAVAILABLE — Discogs devolvió HTTP 401' },
+        { ...completedJob.rows[0], id: 2, metadataStatus: 'failed',
+          metadataErrorCode: 'DISCOGS_AUTHENTICATION_FAILED', internalCode: 'Z',
+          warningMessage: 'DISCOGS_AUTHENTICATION_FAILED — HTTP 401' },
+      ],
+    }
+    api.importaciones.discogsJob.mockResolvedValue(failedJob)
+    api.importaciones.discogsRetryPending.mockResolvedValue(failedJob)
+    render(<DiscogsTab />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('2 fila(s) quedaron sin metadata')
+    expect(screen.getByText('Metadata pendiente por autenticación de Discogs')).toBeInTheDocument()
+    expect(screen.queryByText('Advertencias:')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Cliente consignante: Z')).toHaveLength(2)
+    const retry = screen.getByRole('button', { name: 'Reintentar metadata pendiente' })
+    expect(retry).toBeEnabled()
+    fireEvent.click(retry)
+    await waitFor(() => expect(api.importaciones.discogsRetryPending).toHaveBeenCalledWith(42))
+  })
+
   it('renders reconciliation counts and requires final confirmation', async () => {
     const preview = {
       ...completedJob,

@@ -167,6 +167,29 @@ class DiscogsApiClientTest {
         assertThat(DiscogsApiClient.isRetryableException(new IllegalArgumentException("bad request"))).isFalse();
     }
 
+    @Test
+    void authenticationFailureStopsOnlyTheCurrentImportAndFreshSessionCanRecover() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/releases/", exchange -> {
+            requests.incrementAndGet();
+            if ("Discogs token=valid-token".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                respond(exchange, 200, "{\"title\":\"Recovered\",\"artists\":[{\"name\":\"Artist\"}]}");
+            } else {
+                respond(exchange, 401, "{}");
+            }
+        });
+        server.start();
+        var client = client();
+        var session = client.newSession();
+        assertThat(client.fetch(session, "release", 1).authenticationFailed()).isTrue();
+        assertThat(client.fetch(session, "release", 2).authenticationFailed()).isTrue();
+        assertThat(requests).hasValue(1);
+        client.configureForTest("http://localhost:" + server.getAddress().getPort(), " valid-token ", 0L, 0);
+        assertThat(client.fetch(client.newSession(), "release", 2).success()).isTrue();
+        assertThat(requests).hasValue(2);
+    }
+
     private DiscogsApiClient client() {
         DiscogsApiClient client = new DiscogsApiClient(
                 new ObjectMapper(),

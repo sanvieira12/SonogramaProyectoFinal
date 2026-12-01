@@ -32,6 +32,10 @@ import java.util.concurrent.ThreadLocalRandom;
 @Slf4j
 public class DiscogsApiClient {
 
+    public static final String AUTHENTICATION_ERROR_CODE = "DISCOGS_AUTHENTICATION_FAILED";
+    public static final String AUTHENTICATION_MESSAGE =
+            "Discogs rechazó la autenticación (HTTP 401). Configurá un token válido en el servidor y reintentá la metadata. No es necesario volver a subir el Excel.";
+
     private static final String USER_AGENT =
             "SonogramaApp/1.0 +https://github.com/sanvieira12/SonogramaProyectoFinal";
     private static final long AUTHENTICATED_MIN_DELAY_MS = 1_100;
@@ -116,7 +120,7 @@ public class DiscogsApiClient {
     }
 
     private FetchResult fetchMaster(ImportSession session, long masterId) {
-        HttpResult masterResponse = request("/masters/" + masterId);
+        HttpResult masterResponse = request(session, "/masters/" + masterId);
         if (!masterResponse.success()) {
             return FetchResult.failure(masterResponse.rateLimited(), masterResponse.retryable(),
                     masterResponse.retryAfterMs(),
@@ -144,7 +148,7 @@ public class DiscogsApiClient {
         if (cached != null) {
             return masterId == null ? cached.withCacheHit() : cached.withMaster(masterId).withCacheHit();
         }
-        HttpResult response = request("/releases/" + releaseId);
+        HttpResult response = request(session, "/releases/" + releaseId);
         if (!response.success()) {
             return FetchResult.failure(response.rateLimited(), response.retryable(),
                     response.retryAfterMs(), response.message());
@@ -178,11 +182,16 @@ public class DiscogsApiClient {
         }
     }
 
-    private HttpResult request(String path) {
+    private HttpResult request(ImportSession session, String path) {
+        if (session.authenticationFailure != null) return session.authenticationFailure;
         HttpResult last = null;
         int retries = Math.min(MAX_RETRIES, Math.max(0, maxRetries));
         for (int attempt = 0; attempt <= retries; attempt++) {
             last = requestOnce(path);
+            if (last.message() != null && last.message().contains("HTTP 401")) {
+                session.authenticationFailure = last;
+                return last;
+            }
             if ((!last.rateLimited() && !last.retryable()) || attempt == retries) {
                 return last;
             }
@@ -207,7 +216,7 @@ public class DiscogsApiClient {
                     .timeout(Duration.ofSeconds(20))
                     .GET();
             if (discogsToken != null && !discogsToken.isBlank()) {
-                request.header("Authorization", "Discogs token=" + discogsToken);
+                request.header("Authorization", "Discogs token=" + discogsToken.trim());
             }
             HttpResponse<String> response = httpClient.send(
                     request.build(),
@@ -220,6 +229,7 @@ public class DiscogsApiClient {
                         "Discogs limitó temporalmente las solicitudes (HTTP 429)");
             }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                if (response.statusCode() == 401) return HttpResult.failure(AUTHENTICATION_MESSAGE);
                 String message = "Discogs devolvió HTTP " + response.statusCode();
                 return isRetryableStatus(response.statusCode())
                         ? HttpResult.retryableFailure(retryAfterMs, message)
@@ -527,6 +537,9 @@ public class DiscogsApiClient {
             List<TrackInfo> tracks,
             boolean retryable
     ) {
+        public boolean authenticationFailed() {
+            return !success && errorMessage != null && errorMessage.contains("HTTP 401");
+        }
         public FetchResult(boolean success, boolean rateLimited, boolean cacheHit, long retryAfterMs,
                            String errorMessage, Long masterId, Long resolvedReleaseId, String artist,
                            String title, Integer year, String genre, String label, String catalogNumber,
@@ -563,6 +576,8 @@ public class DiscogsApiClient {
     }
 
     public static final class ImportSession {
+        // A rejected credential affects the whole import. A new retry gets a fresh session.
+        private volatile HttpResult authenticationFailure;
         private final Map<String, FetchResult> cache = new ConcurrentHashMap<>();
         private final Map<String, Object> keyLocks = new ConcurrentHashMap<>();
     }

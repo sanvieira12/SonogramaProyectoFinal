@@ -683,6 +683,7 @@ function jobStatusLabel(status) {
 }
 
 function statusLabel(row) {
+  if (hasDiscogsAuthenticationFailure(row)) return 'Autenticación de Discogs pendiente'
   const previewLabels = {
     NEW_COPY: 'NUEVA COPIA',
     ALREADY_RECEIVED: 'YA RECIBIDA',
@@ -711,6 +712,13 @@ function statusLabel(row) {
     failed: 'Falló la importación',
   }
   return labels[row.status] || row.status || '—'
+}
+
+function hasDiscogsAuthenticationFailure(row) {
+  return row.metadataStatus === 'failed' && (
+    row.metadataErrorCode === 'DISCOGS_AUTHENTICATION_FAILED'
+    || /HTTP 401\b/.test(`${row.warningMessage || ''} ${row.errorMessage || ''}`)
+  )
 }
 
 function ImportConfirmationModal({ job, onConfirm, onCancel, saving, error }) {
@@ -781,6 +789,9 @@ function ExcelLinks() {
   const identityBearingRows = job?.identityBearingRows ?? 0
   const uniqueConcreteReleases = job?.resolvedConcreteReleases ?? 0
   const manualReviewRows = job?.manualReviewRows ?? 0
+  const authenticationFailedRows = (job?.rows || []).filter(hasDiscogsAuthenticationFailure)
+  const warningRows = (job?.rows || []).filter(row =>
+    (row.errorMessage || row.warningMessage) && !hasDiscogsAuthenticationFailure(row))
   const canConfirm = job?.canConfirm ?? (newCopiesToReceive > 0 && !processing)
   const filteredRows = useMemo(() => {
     const rows = job?.rows || []
@@ -1058,9 +1069,11 @@ function ExcelLinks() {
           )}
 
           {errorMsg && <p className="text-xs text-red-600 dark:text-red-400">{errorMsg}</p>}
-          {job.errorMessage && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
-              {job.errorMessage}
+          {(authenticationFailedRows.length > 0 || job.errorMessage) && (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+              {authenticationFailedRows.length > 0
+                ? `Discogs rechazó la autenticación (HTTP 401). ${authenticationFailedRows.length} fila(s) quedaron sin metadata. Configurá un token válido en el servidor y usá “Reintentar metadata pendiente”. No es necesario volver a subir el Excel.`
+                : job.errorMessage}
             </p>
           )}
           {job.rateLimited > 0 && (
@@ -1163,7 +1176,7 @@ function ExcelLinks() {
                       </div>
                       <div>{row.manualGenre || '—'} · {row.sourceStatus || '—'}</div>
                       <div className="font-medium text-emerald-700 dark:text-emerald-300">Catálogo: USADO</div>
-                      {row.internalCode && <div className="font-mono">{row.internalCode}</div>}
+                      {row.internalCode && <div className="font-mono">Cliente consignante: {row.internalCode}</div>}
                       {row.observation && <div className="text-amber-700 dark:text-amber-300">Obs: {row.observation}</div>}
                     </td>
                     <td className="px-3 py-2">
@@ -1175,7 +1188,9 @@ function ExcelLinks() {
                       <div className="text-[10px] text-slate-400">Catálogo: {row.catalogImportStatus || '—'}</div>
                     </td>
                     <td className="px-3 py-2 text-slate-500 dark:text-stone-500 max-w-[240px]">
-                      {row.previewReason || row.errorMessage || row.warningMessage || '—'}
+                      {hasDiscogsAuthenticationFailure(row)
+                        ? 'Pendiente de autenticación de Discogs'
+                        : row.previewReason || row.errorMessage || row.warningMessage || '—'}
                     </td>
                     <td className="px-3 py-2">
                       {(['failed', 'rate_limited', 'failed_retryable'].includes(row.metadataStatus)
@@ -1197,7 +1212,9 @@ function ExcelLinks() {
               ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200'
               : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-200'}`}>
               <p className="font-semibold">
-                {(job.warnings > 0 || manualReviewRows > 0 || job.pendingRows > 0 || job.errorRows > 0)
+                {authenticationFailedRows.length > 0
+                  ? 'Metadata pendiente por autenticación de Discogs'
+                  : (job.warnings > 0 || manualReviewRows > 0 || job.pendingRows > 0 || job.errorRows > 0)
                   ? 'Importación completada con elementos pendientes'
                   : 'Importación completada'}
               </p>
@@ -1213,13 +1230,13 @@ function ExcelLinks() {
                 <span>✓ SIN PRECIO recepcionables: {noPriceReceivableRows}</span>
                 <span>✓ Revisión manual: {manualReviewRows}</span>
               </div>
-              {(job.rows || []).some(row => row.errorMessage || row.warningMessage) && (
+              {warningRows.length > 0 && (
                 <div className="mt-3 space-y-1">
                   <p className="font-semibold">Advertencias:</p>
-                  {(job.rows || []).filter(row => row.errorMessage || row.warningMessage).slice(0, 10).map(row => (
+                  {warningRows.slice(0, 10).map(row => (
                     <p key={row.id}>- Fila {row.sourceExcelRowNumber}: {row.errorMessage || row.warningMessage}</p>
                   ))}
-                  {(job.rows || []).filter(row => row.errorMessage || row.warningMessage).length > 10 && (
+                  {warningRows.length > 10 && (
                     <p>- Hay más advertencias disponibles en la tabla.</p>
                   )}
                 </div>
@@ -1232,7 +1249,7 @@ function ExcelLinks() {
               className="px-5 py-2.5 rounded-lg bg-[#5C7D87] hover:bg-[#4a6a74] disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium transition-colors">
               {estado === 'saving' ? 'Recibiendo…' : `Confirmar recepción (${newCopiesToReceive})`}
             </button>
-            <button onClick={retryPending} disabled={processing || !(job.metadataPending || job.rateLimited || job.failed)}
+            <button onClick={retryPending} disabled={processing || !(job.metadataPending || job.metadataFailed || job.rateLimited || job.failed)}
               className="px-5 py-2.5 rounded-lg border border-[#7E9FA8]/50 text-[#5C7D87] dark:text-[#7E9FA8] text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
               Reintentar metadata pendiente
             </button>
