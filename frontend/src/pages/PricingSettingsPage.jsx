@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, FINANCIAL_DATA_CHANGED_EVENT } from '../api/sonograma'
+import PricingScenarioSelector from '../components/PricingScenarioSelector'
+import { applyProposedMarkup, normalizeDecimalString } from '../utils/pricingScenarios'
 
 const EMPTY = {
   eurUyuRate: '49.5',
@@ -33,11 +35,6 @@ const CONDITION_FILTERS = [
   { value: 'USADO', label: 'Usados' },
 ]
 
-const PRICING_SCENARIOS = [
-  { value: 'before', label: 'Antes' },
-  { value: 'after', label: 'Después' },
-]
-
 const EMPTY_VALUATION = {
   importedNewEur: 0,
   importedNewUyu: 0,
@@ -62,10 +59,6 @@ function toForm(settings) {
     markupDouble: String(settings.markupDouble ?? ''),
     markupMulti: String(settings.markupMulti ?? ''),
   }
-}
-
-function normalizeDecimalString(value) {
-  return String(value ?? '').trim().replace(',', '.')
 }
 
 function parseDecimalInput(value, { label, minInclusive, minExclusive }) {
@@ -136,44 +129,6 @@ function dateLabel(value) {
 function markupDraftValue(value) {
   if (value == null || value === '') return ''
   return String(value)
-}
-
-function proposedMarkupForVinylFutureCost(cost) {
-  if (!Number.isFinite(cost) || cost <= 8.99) return 2
-  if (cost <= 10.99) return 2 - ((cost - 8.99) * 0.125)
-  if (cost <= 12.99) return 1.75 - ((cost - 10.99) * 0.035)
-  if (cost <= 14.99) return 1.68 - ((cost - 12.99) * 0.025)
-  if (cost <= 16.99) return 1.63 - ((cost - 14.99) * 0.015)
-  if (cost <= 20.99) return 1.6 - ((cost - 16.99) * 0.01)
-  if (cost <= 30.99) return 1.56 - ((cost - 20.99) * 0.006)
-  if (cost <= 50.99) return 1.5 - ((cost - 30.99) * 0.0025)
-  if (cost <= 90.49) return 1.45 - ((cost - 50.99) * (0.05 / 39.5))
-  return 1.4
-}
-
-function isEligibleForNewMarkup(row) {
-  return normalizeCondition(row.condicion) === 'NUEVO'
-    && normalizeSearchValue(row.supplier).includes('future')
-    && row.pricingMode === 'AUTO'
-    && Number(row.unitPriceEur) > 0
-}
-
-function applyProposedMarkup(rows, form) {
-  const rate = Number(normalizeDecimalString(form.eurUyuRate))
-  return rows.map(row => {
-    if (!isEligibleForNewMarkup(row)) return row
-    const markup = proposedMarkupForVinylFutureCost(Number(row.unitPriceEur))
-    const realCostEur = Number(row.unitPriceEur) + Number(row.extraCostEur || 0)
-    const realCostUyu = realCostEur * rate
-    return {
-      ...row,
-      realCostEur,
-      realCostUyu,
-      markup,
-      finalSalePriceUyu: realCostUyu * markup,
-      proposedMarkupScenario: true,
-    }
-  })
 }
 
 function normalizeSearchValue(value) {
@@ -619,24 +574,7 @@ export default function PricingSettingsPage() {
 
   return (
     <div className="space-y-5">
-      <div
-        className="inline-flex w-fit rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-stone-700 dark:bg-stone-900"
-        role="tablist"
-        aria-label="Comparación de markup"
-      >
-        {PRICING_SCENARIOS.map(option => (
-          <button
-            key={option.value}
-            type="button"
-            role="tab"
-            aria-selected={pricingScenario === option.value}
-            className={`rounded-md px-5 py-2 text-sm font-semibold transition-colors ${pricingScenario === option.value ? 'bg-white text-slate-900 shadow-sm dark:bg-stone-700 dark:text-white' : 'text-slate-500 hover:text-slate-700 dark:text-stone-400 dark:hover:text-stone-200'}`}
-            onClick={() => setPricingScenario(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+      <PricingScenarioSelector value={pricingScenario} onChange={setPricingScenario} />
 
       <section className="card space-y-5 p-5" role="tabpanel" aria-label={pricingScenario === 'before' ? 'Cálculo actual' : 'Cálculo propuesto'}>
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">

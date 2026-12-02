@@ -73,6 +73,24 @@ class CatalogPricingServiceTest {
     }
 
     @Test
+    void previewsOnlyTheRequestedDiscWithoutPersistingChanges() {
+        Disco disco = disco(81L, "Sale", new BigDecimal("900"), PricingMode.AUTO, null);
+        disco.setCondicion(CondicionDisco.NUEVO);
+        when(discoRepository.findById(81L)).thenReturn(Optional.of(disco));
+
+        PricingPreviewResponseDTO preview = service.previewDisc(81L);
+
+        assertEquals(1, preview.rows().size());
+        assertEquals(81L, preview.rows().get(0).idDisco());
+        assertEquals(0, service.calculate(disco.getCosto(), 1, "LP").finalPriceUyu()
+            .compareTo(preview.rows().get(0).finalSalePriceUyu()));
+        assertEquals(new BigDecimal("900"), disco.getPrecioVenta());
+        verify(discoRepository, org.mockito.Mockito.never()).findAll();
+        verify(discoRepository, org.mockito.Mockito.never()).save(any());
+        verify(pricingSettingsRepository, org.mockito.Mockito.never()).save(any());
+    }
+
+    @Test
     void calculatesSingleRecord() {
         CatalogPricingService.PricingResult result = service.calculate(new BigDecimal("13.3644"), 1, "LP", pricingFrom(defaultSettings()));
 

@@ -11,7 +11,9 @@ vi.mock('react-router-dom', () => ({
   useSearchParams: () => [currentSearchParams],
 }))
 
-vi.mock('../components/QRScanner', () => ({ default: () => null }))
+vi.mock('../components/QRScanner', () => ({ default: ({ onScan }) => (
+  <button onClick={() => onScan(`${window.location.origin}/ventas/nueva?idDisco=82&qr=scanned-copy`)}>Simular QR</button>
+) }))
 vi.mock('../components/DacBranchSelect', () => ({ default: () => null }))
 vi.mock('../api/sonograma', () => ({
   api: {
@@ -19,6 +21,7 @@ vi.mock('../api/sonograma', () => ({
     discos: { disponibles: vi.fn(), buscar: vi.fn(), buscarVenta: vi.fn(), porId: vi.fn() },
     clientes: { buscar: vi.fn(), direcciones: vi.fn(), crear: vi.fn() },
     ventas: { registrar: vi.fn() },
+    pricing: { previewDisc: vi.fn() },
   },
   resolveApiUrl: vi.fn(value => value || ''),
 }))
@@ -34,11 +37,100 @@ describe('NuevaVenta manual items', () => {
     api.discos.buscarVenta.mockResolvedValue([])
     api.clientes.direcciones.mockResolvedValue([])
     api.clientes.buscar.mockResolvedValue([{ idCliente: 7, nombre: 'Ana', apellido: 'Pérez', activo: true }])
+    api.pricing.previewDisc.mockImplementation(async id => ({ settings: {}, rows: [{ idDisco: Number(id), pricingMode: 'MANUAL' }] }))
     api.ventas.registrar.mockResolvedValue({ idVenta: 1 })
   })
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('recalculates from cost repeatedly, keeps quantities and discounts, and submits the selected prices', async () => {
+    vi.useFakeTimers()
+    api.discos.buscarVenta.mockResolvedValue([saleResult()])
+    api.pricing.previewDisc.mockResolvedValue(pricingPreview())
+    render(<NuevaVenta />)
+    fireEvent.change(screen.getByPlaceholderText('Buscar disco disponible para agregar…'), { target: { value: 'future' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    fireEvent.click(screen.getByRole('button', { name: '+ Agregar' }))
+    await act(async () => {})
+    expect(screen.getByPlaceholderText('Precio')).toHaveValue(1262.25)
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Cantidad' }), { target: { value: '2' } })
+    fireEvent.change(screen.getByRole('option', { name: '10%' }).closest('select'), { target: { value: '10' } })
+    for (let i = 0; i < 3; i++) {
+      fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+      expect(screen.getByPlaceholderText('Precio')).toHaveValue(1391.26)
+      fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+      expect(screen.getByPlaceholderText('Precio')).toHaveValue(1262.25)
+    }
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.change(screen.getByPlaceholderText('Buscar por nombre, cédula, Instagram, teléfono o dirección…'), { target: { value: 'Ana' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    fireEvent.click(screen.getByRole('button', { name: /Ana Pérez/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar venta' }))
+    await act(async () => {})
+    expect(api.ventas.registrar).toHaveBeenCalledWith(expect.objectContaining({
+      idCliente: 7, descuentoPorcentaje: 10, total: 2504.27,
+      detalles: [expect.objectContaining({ idDisco: 81, cantidad: 2, precioUnitario: 1391.26 })],
+    }))
+    expect(api.pricing.previewDisc).toHaveBeenCalledTimes(1)
+  })
+
+  it('prices a QR added after switching and preserves a subsequent manual override', async () => {
+    api.discos.porId.mockResolvedValue(saleResult({ idDisco: 82, qrCopies: [
+      { id: 821, codigoQr: 'scanned-copy', estado: 'DISPONIBLE' },
+    ] }))
+    api.pricing.previewDisc.mockResolvedValue(pricingPreview(82))
+    render(<NuevaVenta />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Escanear códigos QR' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Simular QR' }))
+    await waitFor(() => expect(screen.getByPlaceholderText('Precio')).toHaveValue(1391.26))
+    fireEvent.change(screen.getByPlaceholderText('Precio'), { target: { value: '999.25' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    expect(screen.getByPlaceholderText('Precio')).toHaveValue(999.25)
+    expect(screen.getByRole('spinbutton', { name: 'Cantidad fija para copia exacta' })).toHaveValue(1)
+  })
+
+  it('blocks submission on preview errors and allows retry without clearing the sale', async () => {
+    currentSearchParams = new URLSearchParams('idDisco=81')
+    api.discos.porId.mockResolvedValue(saleResult())
+    api.pricing.previewDisc.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(pricingPreview())
+    render(<NuevaVenta />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Reintentar' }))
+    await waitFor(() => expect(screen.getByPlaceholderText('Precio')).toHaveValue(1262.25))
+    expect(screen.getByRole('button', { name: 'Confirmar venta' })).toBeEnabled()
+  })
+
+  it.each([
+    ['manual catalog price', { pricingMode: 'MANUAL' }],
+    ['used record', { condicion: 'USADO' }],
+    ['missing acquisition cost', { unitPriceEur: null }],
+  ])('preserves %s across scenario switches', async (_label, overrides) => {
+    currentSearchParams = new URLSearchParams('idDisco=81')
+    api.discos.porId.mockResolvedValue(saleResult())
+    const preview = pricingPreview()
+    preview.rows[0] = { ...preview.rows[0], ...overrides }
+    api.pricing.previewDisc.mockResolvedValue(preview)
+    render(<NuevaVenta />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar venta' })).toBeEnabled())
+    expect(await screen.findByPlaceholderText('Precio')).toHaveValue(1250)
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+    expect(screen.getByPlaceholderText('Precio')).toHaveValue(1250)
+  })
+
+  it('keeps the Stock calculation for automatic records from other suppliers in both scenarios', async () => {
+    currentSearchParams = new URLSearchParams('idDisco=81')
+    api.discos.porId.mockResolvedValue(saleResult())
+    const preview = pricingPreview()
+    preview.rows[0].supplier = 'Discogs'
+    api.pricing.previewDisc.mockResolvedValue(preview)
+    render(<NuevaVenta />)
+    await waitFor(() => expect(screen.getByPlaceholderText('Precio')).toHaveValue(1262.25))
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    expect(screen.getByPlaceholderText('Precio')).toHaveValue(1262.25)
   })
 
   it('requires and submits the explicit Nuevo/Usado classification', async () => {
@@ -52,6 +144,9 @@ describe('NuevaVenta manual items', () => {
     fireEvent.change(screen.getByLabelText('Tipo de ítem manual'), { target: { value: 'USADO' } })
     fireEvent.click(screen.getByRole('button', { name: 'Agregar ítem' }))
     expect(screen.getByText('Usado')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+    expect(screen.getByPlaceholderText('Precio')).toHaveValue(900)
 
     const clientInput = screen.getByPlaceholderText('Buscar por nombre, cédula, Instagram, teléfono o dirección…')
     fireEvent.change(clientInput, { target: { value: 'Ana' } })
@@ -442,4 +537,12 @@ function exactSaleResult(overrides = {}) {
     ],
     ...overrides,
   })
+}
+
+function pricingPreview(idDisco = 81) {
+  return {
+    settings: { eurUyuRate: 49.5 },
+    rows: [{ idDisco, condicion: 'NUEVO', supplier: 'VinylFuture', pricingMode: 'AUTO',
+      unitPriceEur: 10, extraCostEur: 5, finalSalePriceUyu: 1262.25 }],
+  }
 }

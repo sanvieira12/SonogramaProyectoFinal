@@ -31,6 +31,11 @@ public class PricingController {
         return ResponseEntity.ok(catalogPricingService.preview(request.settings()));
     }
 
+    @GetMapping("/discs/{id}/preview")
+    public ResponseEntity<PricingPreviewResponseDTO> previewDisc(@PathVariable Long id) {
+        return ResponseEntity.ok(catalogPricingService.previewDisc(id));
+    }
+
     @GetMapping("/stock-valuation")
     public ResponseEntity<StockValuationDTO> stockValuation() {
         return ResponseEntity.ok(stockValuationService.current());

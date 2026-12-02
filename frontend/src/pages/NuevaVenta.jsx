@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, resolveApiUrl } from '../api/sonograma'
 import QRScanner from '../components/QRScanner'
+import PricingScenarioSelector from '../components/PricingScenarioSelector'
+import { applyProposedMarkup, isEligibleForAutomaticPricing } from '../utils/pricingScenarios'
 import DacBranchSelect from '../components/DacBranchSelect'
 import { getDacBranchId } from '../components/dacBranches'
 import { CANALES_VENTA } from '../utils/canalesVenta'
@@ -24,7 +26,7 @@ const ESTADO_LABELS = {
 const DESCUENTOS = [0, 5, 10, 15, 20]
 
 function money(valor) {
-  return `$${Number(valor || 0).toLocaleString('es-UY', { maximumFractionDigits: 0 })}`
+  return `$${Number(valor || 0).toLocaleString('es-UY', { maximumFractionDigits: 2 })}`
 }
 
 function toNumber(valor) {
@@ -133,7 +135,42 @@ export default function NuevaVenta() {
   const [buscandoDiscos, setBuscandoDiscos] = useState(false)
   const [errorBusquedaDisco, setErrorBusquedaDisco] = useState('')
   const [selectedCopyIds, setSelectedCopyIds] = useState({})
-  const [carrito, setCarrito] = useState([]) // [{disco, precioUnitario}]
+  const [carritoBase, setCarrito] = useState([])
+  const [pricingScenario, setPricingScenario] = useState('before')
+  const [pricingPreviews, setPricingPreviews] = useState({})
+  const [pricingErrors, setPricingErrors] = useState({})
+  const [pricingRetry, setPricingRetry] = useState(0)
+  const pricingRequestsRef = useRef(new Map())
+
+  // Keep original prices and acquisition-based previews independent of scenario switches.
+  const carrito = useMemo(() => carritoBase.map(item => {
+    const preview = pricingPreviews[item.disco?.idDisco]
+    const row = preview?.rows[0]
+    if (item.manualItem || item.manualPrice || !row || !isEligibleForAutomaticPricing(row)) return item
+    const pricedRow = pricingScenario === 'after'
+      ? applyProposedMarkup([row], preview.settings)[0]
+      : row
+    return { ...item, precioUnitario: Number(pricedRow.finalSalePriceUyu).toFixed(2) }
+  }), [carritoBase, pricingPreviews, pricingScenario])
+
+  const pricingIds = [...new Set(carritoBase
+    .filter(item => !item.manualItem && !item.manualPrice && item.disco?.condicion !== 'USADO')
+    .map(item => item.disco.idDisco))].join(',')
+  const pricingPending = pricingIds.split(',').filter(Boolean).some(id => !pricingPreviews[id])
+
+  useEffect(() => {
+    const ids = pricingIds.split(',').filter(Boolean)
+    ids.forEach(id => {
+      if (pricingRequestsRef.current.has(id)) return
+      const request = api.pricing.previewDisc(id)
+        .then(preview => {
+          if (!preview?.rows?.length) throw new Error('Vista previa no disponible')
+          setPricingPreviews(prev => ({ ...prev, [id]: preview }))
+        })
+        .catch(() => setPricingErrors(prev => ({ ...prev, [id]: true })))
+      pricingRequestsRef.current.set(id, request)
+    })
+  }, [pricingIds, pricingRetry])
   const [mostrarManual, setMostrarManual] = useState(false)
   const [manualForm, setManualForm] = useState({
     descripcion: '',
@@ -216,7 +253,7 @@ export default function NuevaVenta() {
           setCarrito([{
             uid: qrCopy ? `copy-${qrCopy.id}` : `disco-${d.idDisco}`,
             disco: d,
-            precioUnitario: d.precioVenta ? String(Math.round(Number(d.precioVenta))) : '',
+            precioUnitario: d.precioVenta ? String(Number(d.precioVenta)) : '',
             cantidad: '1',
             codigoQr: qrMatchesCatalogRecord ? qrParam : null,
             copyId: qrCopy?.id ?? null,
@@ -267,7 +304,7 @@ export default function NuevaVenta() {
     const nuevoItem = {
       uid: exactCopy ? `copy-${copyId}` : codigoQr ? `qr-${codigoQr}` : `disco-${d.idDisco}`,
       disco: d,
-      precioUnitario: defaultPrice != null ? String(Math.round(Number(defaultPrice))) : '',
+      precioUnitario: defaultPrice != null ? String(Number(defaultPrice)) : '',
       cantidad: '1',
       copyId,
       codigoQr: physicalCopy?.codigoQr || codigoQr,
@@ -388,7 +425,7 @@ export default function NuevaVenta() {
   }
 
   function setPrecioItem(uid, valor) {
-    setCarrito(prev => prev.map(item => item.uid === uid ? { ...item, precioUnitario: valor } : item))
+    setCarrito(prev => prev.map(item => item.uid === uid ? { ...item, precioUnitario: valor, manualPrice: true } : item))
   }
 
   function setCantidadCarrito(uid, valor) {
@@ -520,6 +557,7 @@ export default function NuevaVenta() {
 
   function validar() {
     const e = {}
+    if (pricingPending) e.disco = 'Esperá a que se carguen los precios de Stock.'
     if (carrito.length === 0) e.disco = 'Agregá al menos un disco'
     carrito.forEach(item => {
       if (!item.manualItem && !['DISPONIBLE', 'RESERVADO'].includes(item.disco.estado))
@@ -672,7 +710,7 @@ export default function NuevaVenta() {
                   <input
                     type="number"
                     min="0"
-                    step="1"
+                    step="0.01"
                     value={item.precioUnitario}
                     onChange={e => setPrecioItem(item.uid, e.target.value)}
                     className="input w-28 text-right tabular-nums"
@@ -691,15 +729,31 @@ export default function NuevaVenta() {
             </div>
           )}
 
-          {!idDiscoParam && (
-            <div className="space-y-2">
-              <button
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {!idDiscoParam ? <button
                 type="button"
                 onClick={() => setMostrarManual(v => !v)}
                 className="btn-secondary text-sm"
               >
                 Agregar disco fuera de catálogo
-              </button>
+              </button> : <span />}
+              <PricingScenarioSelector value={pricingScenario} onChange={setPricingScenario} disabled={enviando} />
+            </div>
+            {pricingPending && (
+              <p role="status" className="text-sm text-slate-500 dark:text-stone-400">
+                {pricingIds.split(',').some(id => pricingErrors[id])
+                  ? 'No se pudieron cargar los precios de Stock.'
+                  : 'Cargando precios de Stock…'}
+                {pricingIds.split(',').some(id => pricingErrors[id]) && (
+                  <button type="button" className="ml-2 underline" onClick={() => {
+                    Object.keys(pricingErrors).forEach(id => pricingRequestsRef.current.delete(id))
+                    setPricingErrors({})
+                    setPricingRetry(value => value + 1)
+                  }}>Reintentar</button>
+                )}
+              </p>
+            )}
               {mostrarManual && (
                 <div className="rounded-lg border border-slate-200 dark:border-stone-700 bg-slate-50 dark:bg-stone-950 p-3 space-y-3">
                   <div className="grid sm:grid-cols-2 gap-3">
@@ -767,6 +821,7 @@ export default function NuevaVenta() {
                   </div>
                 </div>
               )}
+              {!idDiscoParam && <>
               <div className="relative">
                 <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-stone-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
@@ -854,8 +909,8 @@ export default function NuevaVenta() {
                     <p className="text-slate-400 dark:text-stone-600 text-sm text-center py-3">Sin resultados disponibles</p>
                   )}
               </div>
+              </>}
             </div>
-          )}
 
           {errores.disco && <p className="text-red-500 text-xs mt-1">{errores.disco}</p>}
         </div>
@@ -1041,7 +1096,7 @@ export default function NuevaVenta() {
 
         <div className="flex gap-3">
           <button type="button" onClick={() => navigate('/')} className="btn-secondary flex-1">Cancelar</button>
-          <button type="submit" disabled={enviando} className="btn-primary flex-1">
+          <button type="submit" disabled={enviando || pricingPending} className="btn-primary flex-1">
             {enviando ? 'Registrando...' : 'Confirmar venta'}
           </button>
         </div>

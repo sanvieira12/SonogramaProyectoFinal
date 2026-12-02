@@ -153,6 +153,7 @@ export const api = {
   },
 
   pricing: {
+    previewDisc: (id) => request('GET', `/pricing/discs/${id}/preview`),
     settings: () => request('GET', '/pricing/settings'),
     stockValuation: () => request('GET', '/pricing/stock-valuation'),
     updateSettings: (settings) => request('PUT', '/pricing/settings', settings),

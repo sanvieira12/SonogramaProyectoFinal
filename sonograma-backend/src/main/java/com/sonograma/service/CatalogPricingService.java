@@ -99,6 +99,16 @@ public class CatalogPricingService {
         return new PricingPreviewResponseDTO(toDto(settings), rows);
     }
 
+    @Transactional(readOnly = true)
+    public PricingPreviewResponseDTO previewDisc(Long id) {
+        Disco disco = discoRepository.findById(id)
+            .orElseThrow(() -> new RecursoNoEncontradoException("Disco", id));
+        PricingSettings settings = getOrCreateSettings();
+        return new PricingPreviewResponseDTO(toDto(settings), List.of(
+            toPreviewRow(disco, settings, pedidosByInvoiceNumber(List.of(disco)))
+        ));
+    }
+
     public PricingApplyResponseDTO apply(PricingApplyRequestDTO request) {
         validateSettings(request.settings());
         Scope scope = parseScope(request.scope());
