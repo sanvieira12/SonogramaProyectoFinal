@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { discoService } from '../services/discoService'
 import DiscoForm from '../components/DiscoForm'
@@ -8,6 +8,8 @@ import CompactPlayer from '../components/CompactPlayer'
 import { stopAllPreviews } from '../components/audioPreviewPlayback'
 import { api, FINANCIAL_DATA_CHANGED_EVENT, resolveApiUrl } from '../api/sonograma'
 import { downloadBlob } from '../utils/downloadBlob'
+import PricingScenarioSelector from '../components/PricingScenarioSelector'
+import { applyProposedMarkup, isEligibleForAutomaticPricing } from '../utils/pricingScenarios'
 
 const FILTROS = ['TODOS', 'DISPONIBLE', 'RESERVADO', 'VENDIDO', 'SIN_STOCK']
 const FILTROS_CONDICION = [
@@ -69,9 +71,9 @@ function SortHeader({ label, sortKey, activeKey, direction, onSort }) {
   )
 }
 
-function parseSortValue(disco, sortKey) {
+function parseSortValue(disco, sortKey, displayPrice) {
   if (sortKey === 'price') {
-    const value = Number(catalogPrice(disco))
+    const value = Number(displayPrice ?? catalogPrice(disco))
     return Number.isFinite(value) ? value : null
   }
   if (sortKey === 'importDate') {
@@ -131,8 +133,8 @@ function pendingUsedCopySummary(disco) {
   return `${count} ${count === 1 ? 'copia disponible' : 'copias disponibles'} · ver detalle`
 }
 
-function copyPriceSummary(disco, copyState) {
-  if (isNewCatalogProduct(disco)) return sellingPriceLabel(catalogPrice(disco))
+function copyPriceSummary(disco, copyState, displayPrice) {
+  if (isNewCatalogProduct(disco)) return sellingPriceLabel(displayPrice ?? catalogPrice(disco))
   if (!copyState?.loaded) return pendingUsedCopySummary(disco)
   const copies = availableCommercialCopies(copyState)
   if (copies.length === 0) return 'Sin copias disponibles'
@@ -1195,6 +1197,7 @@ function CustomerAffinityModal({ disco, onClose }) {
 
 function SlideOver({
   disco,
+  displayPrice,
   copyState,
   activeSourceCode,
   onRetryCopies,
@@ -1218,7 +1221,7 @@ function SlideOver({
     ['Categoría', disco.condicion],
     ...(!newProduct ? [['Condiciones físicas', copyConditionSummary(disco, copyState)]] : []),
     ['Precio compra', disco.costo ? `UYU $${Number(disco.costo).toLocaleString('es-UY')}` : null],
-    [newProduct ? 'Precio venta' : 'Precios de copia', copyPriceSummary(disco, copyState)],
+    [newProduct ? 'Precio venta' : 'Precios de copia', copyPriceSummary(disco, copyState, displayPrice)],
     ['Copias disponibles', disco.cantidadCopias ?? 0],
     ['SKU del producto', catalogCode(disco)],
   ]
@@ -1334,6 +1337,7 @@ function SlideOver({
 
 function CatalogPreview({
   disco,
+  displayPrice,
   pinned,
   copyState,
   activeSourceCode,
@@ -1385,7 +1389,7 @@ function CatalogPreview({
   const fields = [
     ['SKU del producto', catalogCode(disco)],
     ['Compra', disco.costo != null ? `EUR €${Number(disco.costo).toLocaleString('es-UY')}` : null],
-    [newProduct ? 'Precio venta' : 'Precios de copia', copyPriceSummary(disco, copyState)],
+    [newProduct ? 'Precio venta' : 'Precios de copia', copyPriceSummary(disco, copyState, displayPrice)],
     ['Disponibles', `${disco.cantidadCopias ?? 0} ${(disco.cantidadCopias ?? 0) === 1 ? 'copia' : 'copias'}`],
     ['Categoría', disco.condicion],
     ...(!newProduct ? [['Condiciones físicas', copyConditionSummary(disco, copyState)]] : []),
@@ -1478,6 +1482,60 @@ function CatalogPreview({
 
 export default function DiscosCatalogo() {
   const [discos, setDiscos] = useState([])
+  const [pricingScenario, setPricingScenario] = useState('before')
+  const [pricingSnapshot, setPricingSnapshot] = useState(null)
+  const [pricingLoading, setPricingLoading] = useState(true)
+  const [pricingError, setPricingError] = useState('')
+  const [pricingRevision, setPricingRevision] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    let requestVersion = 0
+    async function loadPricing() {
+      const version = ++requestVersion
+      setPricingLoading(true)
+      setPricingError('')
+      try {
+        const settings = await api.pricing.settings()
+        if (cancelled || version !== requestVersion) return
+        const snapshot = await api.pricing.preview(settings)
+        if (!cancelled && version === requestVersion) setPricingSnapshot(snapshot)
+      } catch {
+        if (!cancelled && version === requestVersion) {
+          setPricingSnapshot(null)
+          setPricingError('No se pudo cargar la simulación. Se muestran los precios guardados.')
+        }
+      } finally {
+        if (!cancelled && version === requestVersion) setPricingLoading(false)
+      }
+    }
+    loadPricing()
+    window.addEventListener(FINANCIAL_DATA_CHANGED_EVENT, loadPricing)
+    return () => {
+      cancelled = true
+      window.removeEventListener(FINANCIAL_DATA_CHANGED_EVENT, loadPricing)
+    }
+  }, [pricingRevision])
+
+  // Index the entire batch before applying Catalog filters or pagination.
+  const displayPrices = useMemo(() => {
+    if (!pricingSnapshot) return new Map()
+    const rows = pricingScenario === 'after'
+      ? applyProposedMarkup(pricingSnapshot.rows || [], pricingSnapshot.settings)
+      : pricingSnapshot.rows || []
+    return new Map(rows
+      .filter(row => isEligibleForAutomaticPricing(row)
+        && Number.isFinite(Number(row.unitPriceEur))
+        && Number.isFinite(Number(row.finalSalePriceUyu))
+        && Number(row.finalSalePriceUyu) > 0)
+      .map(row => [row.idDisco, Number(row.finalSalePriceUyu)]))
+  }, [pricingSnapshot, pricingScenario])
+
+  function displayPriceFor(disco) {
+    if (!disco || !isNewCatalogProduct(disco) || disco.pricingMode === 'MANUAL'
+      || disco.manualBatchPrecioVenta != null) return undefined
+    return displayPrices.get(disco.idDisco)
+  }
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busqueda, setBusqueda] = useState('')
@@ -1845,6 +1903,7 @@ export default function DiscosCatalogo() {
       const nuevo = await discoService.crear(payload)
       setDiscos(prev => [nuevo, ...prev])
     }
+    setPricingRevision(value => value + 1)
     setDiscoForm(null)
   }
 
@@ -1910,8 +1969,8 @@ export default function DiscosCatalogo() {
     ? discosFiltrados
         .map((disco, index) => ({ disco, index }))
         .sort((a, b) => {
-          const aValue = parseSortValue(a.disco, sortKey)
-          const bValue = parseSortValue(b.disco, sortKey)
+          const aValue = parseSortValue(a.disco, sortKey, displayPriceFor(a.disco))
+          const bValue = parseSortValue(b.disco, sortKey, displayPriceFor(b.disco))
           if (aValue == null && bValue == null) return a.index - b.index
           if (aValue == null) return 1
           if (bValue == null) return -1
@@ -1945,7 +2004,7 @@ export default function DiscosCatalogo() {
       </div>
 
       {/* Barra de búsqueda (ancho completo) + filtros de estado */}
-      <div className="flex flex-col lg:flex-row lg:items-start gap-3">
+      <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-start gap-3">
         <div className="relative w-full lg:max-w-md">
           <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-stone-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
@@ -1957,7 +2016,7 @@ export default function DiscosCatalogo() {
             className="input pl-9"
           />
         </div>
-        <label className="flex flex-col gap-1 text-xs text-slate-500 dark:text-stone-400 min-w-[260px]">
+        <label className="flex min-w-0 w-full flex-col gap-1 text-xs text-slate-500 dark:text-stone-400 lg:w-64">
           Importación Discogs
           <select
             aria-label="Importación Discogs"
@@ -2016,7 +2075,20 @@ export default function DiscosCatalogo() {
             </button>
           ))}
         </div>
+        <PricingScenarioSelector
+          value={pricingScenario}
+          onChange={setPricingScenario}
+          disabled={pricingLoading || Boolean(pricingError)}
+          buttonClassName="rounded-md px-3 py-2 text-xs font-medium transition-colors"
+          selectedClassName={`${ESTADO_STYLE.DISPONIBLE.bg} ${ESTADO_STYLE.DISPONIBLE.text}`}
+          unselectedClassName="bg-slate-100 dark:bg-stone-800 hover:bg-slate-200 dark:hover:bg-stone-700 text-slate-600 dark:text-stone-400"
+        />
       </div>
+      {pricingLoading && <p role="status" className="text-xs text-slate-500 dark:text-stone-400">Cargando simulación de precios…</p>}
+      {pricingError && <p role="alert" className="text-xs text-amber-700 dark:text-amber-400">
+        {pricingError}
+        <button type="button" className="ml-2 underline" onClick={() => setPricingRevision(value => value + 1)}>Reintentar precios</button>
+      </p>}
 
       {/* Error */}
       {error && (
@@ -2185,7 +2257,7 @@ export default function DiscosCatalogo() {
                         {copyConditionSummary(d, copyDetailsByProduct[d.idDisco])}
                       </td>
                       <td className="px-3 py-3.5 align-middle font-semibold text-slate-900 dark:text-white tabular-nums">
-                        {copyPriceSummary(d, copyDetailsByProduct[d.idDisco])}
+                        {copyPriceSummary(d, copyDetailsByProduct[d.idDisco], displayPriceFor(d))}
                       </td>
                       <td className="px-3 py-3.5 align-middle text-xs text-slate-500 dark:text-stone-400 tabular-nums whitespace-nowrap hidden md:table-cell">
                         {formatImportDate(d.fechaIngreso) || <span className="text-slate-400 dark:text-stone-600">—</span>}
@@ -2277,6 +2349,7 @@ export default function DiscosCatalogo() {
       </div>
       <CatalogPreview
         disco={previewDisco}
+        displayPrice={displayPriceFor(previewDisco)}
         pinned={Boolean(selectedDisco)}
         copyState={previewCopyState}
         activeSourceCode={activeSourceCode}
@@ -2297,6 +2370,7 @@ export default function DiscosCatalogo() {
       {/* Slide-over de detalle al hacer clic en una fila */}
       <SlideOver
         disco={slideOverDisco}
+        displayPrice={displayPriceFor(slideOverDisco)}
         copyState={slideOverDisco ? (copyDetailsByProduct[slideOverDisco.idDisco] || { loading: true, error: '', copies: [] }) : null}
         activeSourceCode={activeSourceCode}
         onRetryCopies={() => slideOverDisco && loadCopyDetails(slideOverDisco.idDisco, true)}

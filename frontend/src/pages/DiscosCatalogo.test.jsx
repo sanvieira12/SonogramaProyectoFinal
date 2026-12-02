@@ -26,6 +26,11 @@ vi.mock('../services/discoService', () => ({
 
   vi.mock('../api/sonograma', () => ({
   api: {
+    pricing: {
+      settings: vi.fn().mockResolvedValue({ eurUyuRate: 49.5 }),
+      preview: vi.fn().mockResolvedValue({ settings: { eurUyuRate: 49.5 }, rows: [] }),
+      apply: vi.fn(), updateSettings: vi.fn(), previewDisc: vi.fn(),
+    },
     discos: {
       porId: vi.fn(),
       copias: vi.fn(),
@@ -1635,5 +1640,109 @@ describe('Catalog permanent deletion flow', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Reintentar' }))
     expect(await screen.findByText('1 disponible · 1 copia física')).toBeInTheDocument()
     expect(api.discos.copias).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('Catalog pricing scenarios', () => {
+  const settings = { eurUyuRate: 49.5, extraCostSingleEur: 5, markupSingle: 1.7 }
+  let products
+  let previewRows
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false })
+    products = [
+      catalogDisco({ idDisco: 1, precioVenta: 900, pricingMode: 'AUTO', costo: 10 }),
+      catalogDisco({ idDisco: 2, precioVenta: 950, pricingMode: 'AUTO', costo: 7.99, estado: 'VENDIDO' }),
+      catalogDisco({ idDisco: 3, precioVenta: 777, pricingMode: 'MANUAL', costo: 10 }),
+      catalogDisco({ idDisco: 4, precioVenta: 888, pricingMode: 'AUTO', costo: null }),
+      catalogDisco({ idDisco: 5, precioVenta: 999, pricingMode: 'AUTO', costo: 10 }),
+      catalogDisco({ idDisco: 6, precioVenta: 1100, condicion: 'USADO', pricingMode: 'MANUAL' }),
+    ]
+    previewRows = products.map(product => ({
+      idDisco: product.idDisco, condicion: product.condicion, pricingMode: product.pricingMode,
+      supplier: product.idDisco === 5 ? 'Discogs' : 'Future', unitPriceEur: product.costo,
+      extraCostEur: 5, finalSalePriceUyu: product.idDisco === 2 ? 1093.1085 : 1262.25,
+    }))
+    api.pricing.settings.mockResolvedValue(settings)
+    api.pricing.preview.mockImplementation(async () => ({ settings, rows: previewRows }))
+    discoService.getAll.mockResolvedValue(products)
+    discoService.listarFuentesImportacionDiscogs.mockResolvedValue([])
+    api.discos.copias.mockResolvedValue([copyDetail({ precioVenta: 1100 })])
+  })
+
+  const row = id => screen.getByRole('row', { name: new RegExp(`Artist ${id} Album ${id}`) })
+  const money = value => `UYU $${Number(value).toLocaleString('es-UY')}`
+
+  it('prices the whole batch, preserves exclusions, and updates price sorting across filters', async () => {
+    render(<MemoryRouter><DiscosCatalogo /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Después' })).toBeEnabled())
+    expect(row(1)).toHaveTextContent(money(1262.25))
+    expect(row(2)).toHaveTextContent(money(1093.1085))
+    fireEvent.click(screen.getByRole('button', { name: /Precio/ }))
+    const sortedIds = () => within(screen.getByRole('table')).getAllByRole('row').slice(1)
+      .map(element => element.textContent.match(/Artist (\d+)/)[1])
+    expect(sortedIds().indexOf('1')).toBeLessThan(sortedIds().indexOf('2'))
+    for (let i = 0; i < 3; i++) {
+      fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+      expect(row(1)).toHaveTextContent(money(1391.259375))
+      expect(row(2)).toHaveTextContent(money(1286.01))
+      expect(row(3)).toHaveTextContent(money(777))
+      expect(row(4)).toHaveTextContent(money(888))
+      expect(row(5)).toHaveTextContent(money(1262.25))
+      expect(sortedIds().indexOf('2')).toBeLessThan(sortedIds().indexOf('5'))
+      fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+      expect(row(1)).toHaveTextContent(money(1262.25))
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^Disponible/ }))
+    expect(screen.queryByRole('row', { name: /Artist 2 Album 2/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Vendido/ }))
+    expect(row(2)).toHaveTextContent(money(1286.01))
+    expect(api.pricing.preview).toHaveBeenCalledTimes(1)
+    expect(api.pricing.previewDisc).not.toHaveBeenCalled()
+    expect(api.pricing.apply).not.toHaveBeenCalled()
+    expect(api.pricing.updateSettings).not.toHaveBeenCalled()
+    expect(discoService.actualizar).not.toHaveBeenCalled()
+    expect(products[0].precioVenta).toBe(900)
+    expect(screen.getByRole('tab', { name: 'Después' })).toHaveClass('bg-emerald-50', 'text-emerald-700', 'dark:bg-emerald-900/20', 'dark:text-emerald-400')
+  })
+
+  it('keeps pinned previews and mobile details in sync while editing the persisted price', async () => {
+    render(<MemoryRouter><DiscosCatalogo /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Después' })).toBeEnabled())
+    fireEvent.click(row(1))
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    expect(within(screen.getByRole('complementary')).getByText(money(1391.259375))).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+    expect(within(screen.getByRole('complementary')).getByText(money(1262.25))).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.click(within(row(1)).getByRole('button', { name: 'Editar' }))
+    expect(screen.getByDisplayValue('900')).toBeInTheDocument()
+  })
+
+  it('applies the chosen method to newly searched records without requesting individual prices', async () => {
+    discoService.getAll.mockResolvedValue([products[0]])
+    discoService.buscar.mockResolvedValue([products[1]])
+    window.matchMedia.mockReturnValue({ matches: true })
+    render(<MemoryRouter><DiscosCatalogo /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Después' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('tab', { name: 'Después' }))
+    fireEvent.change(screen.getByPlaceholderText('Buscar disco, artista o código...'), { target: { value: 'Artist 2' } })
+    await waitFor(() => expect(row(2)).toHaveTextContent(money(1286.01)))
+    fireEvent.click(row(2))
+    expect(screen.getAllByText(money(1286.01)).length).toBeGreaterThan(1)
+    fireEvent.click(screen.getByRole('tab', { name: 'Antes' }))
+    expect(screen.getAllByText(money(1093.1085)).length).toBeGreaterThan(1)
+    expect(api.pricing.preview).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps persisted prices on batch failure and supports retry', async () => {
+    api.pricing.preview.mockRejectedValueOnce(new Error('offline'))
+    render(<MemoryRouter><DiscosCatalogo /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Reintentar precios' }))
+    await waitFor(() => expect(row(1)).toHaveTextContent(money(1262.25)))
+    expect(screen.getByRole('tab', { name: 'Después' })).toBeEnabled()
   })
 })
